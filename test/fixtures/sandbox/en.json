@@ -1,0 +1,14 @@
+{
+  "action": {
+    "cancel": "Cancel",
+    "save": "Save changes"
+  },
+  "greeting": "Hello %(name)s, welcome back",
+  "unread_messages": {
+    "one": "%(count)s unread message",
+    "other": "%(count)s unread messages"
+  },
+  "short_label": "Settings",
+  "internal_note": "Not for translators",
+  "difficulty": ["Easy", "Medium", "Hard"]
+}

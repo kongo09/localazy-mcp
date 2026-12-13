@@ -1,0 +1,3 @@
+# Keep LF everywhere: dist/index.js starts with a shebang line, which Linux and macOS refuse
+# to execute when it ends in CR LF.
+* text=auto eol=lf
