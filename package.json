@@ -5,9 +5,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/localazy-mcp.js",
   "bin": {
-    "localazy-mcp": "dist/index.js"
+    "localazy-mcp": "dist/localazy-mcp.js"
   },
   "engines": {
     "node": ">=20"
@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "start": "node dist/index.js"
+    "start": "node dist/localazy-mcp.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

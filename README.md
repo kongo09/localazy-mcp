@@ -37,6 +37,8 @@ npm run build
 npm test
 ```
 
+`npm link` then installs the built server as the command `localazy-mcp` on your PATH, so clients can be pointed at the command instead of the file `dist/localazy-mcp.js`. Both forms are shown below.
+
 ### Where files live
 
 | | Windows | macOS and Linux |
@@ -108,33 +110,34 @@ Tokens are never written to logs, error messages, the cache, snapshots or the au
 
 ### Claude Desktop
 
-Add the server to Claude Desktop's config file: `%APPDATA%\Claude\claude_desktop_config.json` on Windows, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS. Give the absolute path of `node`, because Desktop does not start it from a shell and does not know your PATH (`where node` on Windows, `which node` on macOS; with Homebrew usually `/opt/homebrew/bin/node`).
+Add the server to Claude Desktop's config file: `%APPDATA%\Claude\claude_desktop_config.json` on Windows, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS. Desktop does not start the server from a shell and does not know your PATH, so every path has to be absolute.
 
-Windows:
+macOS, with the command installed by `npm link` (`which localazy-mcp` shows where it went):
+
+```json
+{
+  "mcpServers": {
+    "localazy": {
+      "command": "/opt/homebrew/bin/localazy-mcp"
+    }
+  }
+}
+```
+
+Windows, where `npm link` installs a `.cmd` wrapper that Desktop cannot start directly, so give `node.exe` (`where node`) and the built file:
 
 ```json
 {
   "mcpServers": {
     "localazy": {
       "command": "C:\\Program Files\\nodejs\\node.exe",
-      "args": ["C:\\dev\\localazy-mcp\\dist\\index.js"]
+      "args": ["C:\\dev\\localazy-mcp\\dist\\localazy-mcp.js"]
     }
   }
 }
 ```
 
-macOS:
-
-```json
-{
-  "mcpServers": {
-    "localazy": {
-      "command": "/opt/homebrew/bin/node",
-      "args": ["/Users/<you>/dev/localazy-mcp/dist/index.js"]
-    }
-  }
-}
-```
+The same form works on macOS without `npm link`: `"command": "/opt/homebrew/bin/node"` (`which node`) and `"args": ["/Users/<you>/dev/localazy-mcp/dist/localazy-mcp.js"]`.
 
 Quit Claude Desktop completely (Windows: tray icon → Quit; macOS: ⌘Q) and start it again. The server is then available in every chat on this machine, including chats inside a project. It is not available on claude.ai in the browser or on mobile.
 
@@ -145,8 +148,9 @@ Claude Desktop cannot show questions from the server, and it asks before a tool 
 Claude Code can ask you questions from the server (MCP elicitation), so a language change is confirmed by a question in the terminal. On Linux, where there is no Claude Desktop, this is the client.
 
 ```
-claude mcp add localazy -s user -- node C:\dev\localazy-mcp\dist\index.js      # Windows
-claude mcp add localazy -s user -- node ~/dev/localazy-mcp/dist/index.js       # macOS, Linux
+claude mcp add localazy -s user -- localazy-mcp                                       # macOS, Linux, after npm link
+claude mcp add localazy -s user -- node ~/dev/localazy-mcp/dist/localazy-mcp.js       # macOS, Linux, by path
+claude mcp add localazy -s user -- node C:\dev\localazy-mcp\dist\localazy-mcp.js      # Windows
 ```
 
 ## How it behaves
