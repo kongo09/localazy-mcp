@@ -1,6 +1,7 @@
 import type { Cache } from "./cache.js";
 import type { Config, TokenStore } from "./config.js";
 import { identicalSourceGroups, termUses } from "./consistency.js";
+import type { Confirmations } from "./confirmed.js";
 import type { Glossary } from "./glossary.js";
 import { fromLocalazy, textsOf } from "./keys.js";
 import { LanguageError, type Confirm, type WorkingLanguage } from "./language.js";
@@ -31,8 +32,10 @@ function view(e: Entry): Record<string, unknown> {
   };
   if (e.candidate) v.waiting_for_approval = e.candidate.value;
   if (e.sourceChanged) {
-    v.source_probably_changed = true;
-    v.previous_source = e.previousSource;
+    v.source_changed = true;
+    if (e.confirmedLocally) v.confirmed_here = true;
+    if (e.handledSinceChange !== undefined) v.handled_in_localazy = e.handledSinceChange;
+    if (e.previousSource !== undefined) v.previous_source = e.previousSource;
   }
   if (e.comment) v.note_for_translators = e.comment;
   if (e.limit !== null) v.character_limit = e.limit;
@@ -60,6 +63,8 @@ export class Service {
   glossary?: Glossary;
   /** Set when the server is wired up: files for a manual upload, made for writable projects. */
   restoreFiles?: RestoreFiles;
+  /** Set when the server is wired up: confirmations of translations after their English changed. */
+  confirmations?: Confirmations;
 
   constructor(
     private readonly config: Config,
@@ -133,6 +138,7 @@ export class Service {
       loaded.push(name);
       this.startRestoreFiles(name, lang);
     }
+    this.confirmations?.stamp(entries, lang);
     return { entries, projects: loaded, unavailable };
   }
 
@@ -222,7 +228,9 @@ export class Service {
             translated: mine.filter((e) => e.state === "translated").length,
             untranslated: mine.filter((e) => e.state === "untranslated").length,
             waiting_for_approval: mine.filter((e) => e.state === "pending_review").length,
-            source_probably_changed: mine.filter((e) => e.sourceChanged).length,
+            source_changed: mine.filter((e) => e.sourceChanged && !e.confirmedLocally).length,
+            source_changed_unhandled: mine.filter((e) => e.sourceChanged && !e.confirmedLocally && e.handledSinceChange === false).length,
+            confirmed_here: mine.filter((e) => e.confirmedLocally).length,
           },
           localazy_counts: liveCounts
             ? {
@@ -242,7 +250,10 @@ export class Service {
       ...this.header(lang),
       note:
         "from_key_data is derived from the fetched keys; localazy_counts are Localazy's own figures. " +
-        "They do not always agree. source_probably_changed only covers changes seen since this server first cached the project.",
+        "They do not always agree. source_changed counts every approved translation whose English has a newer version; " +
+        "Localazy's own source_changed count only includes those it flagged, and a flag can be suppressed on import or cleared by a reviewer. " +
+        "source_changed_unhandled are the ones nobody has touched since the English changed; they are invisible in Localazy's interface. " +
+        "confirmed_here are strings the user confirmed through this server (confirm_unchanged) that Localazy kept unflagged; they stay out of source_changed until their English changes again.",
       projects: Object.fromEntries(projects.map((p) => [p, out[p]])),
       glossary: this.glossary?.summary(lang),
       unavailable: Object.keys(unavailable).length ? unavailable : undefined,
@@ -387,8 +398,11 @@ export class Service {
     const lang = this.readLang(langArg);
     const { entries, projects, unavailable } = await this.load(project, lang, FRESH_FOR_QUEUES_MS);
     const pool = entries.filter((e) => live(e) && (file === undefined || e.file === file || e.file.endsWith(`/${file}`)));
+    const rank = (e: Entry) => (e.handledSinceChange === false ? 0 : e.handledSinceChange === undefined ? 1 : 2);
     const pick = (s: Exclude<OutstandingState, "all">) =>
-      pool.filter((e) => (s === "source_changed" ? e.sourceChanged : e.state === s));
+      s === "source_changed"
+        ? pool.filter((e) => e.sourceChanged && !e.confirmedLocally).sort((a, b) => rank(a) - rank(b)) // untouched first
+        : pool.filter((e) => e.state === s);
     const states: Exclude<OutstandingState, "all">[] = state === "all" ? ["pending_review", "untranslated", "source_changed"] : [state];
     const queues: Record<string, unknown> = {};
     for (const s of states) {
@@ -400,7 +414,10 @@ export class Service {
       cache: this.cacheAges(projects, lang),
       note:
         states.includes("source_changed")
-          ? "source_changed only covers English changes seen since this server first cached the project; see get_status for Localazy's own count."
+          ? "source_changed lists approved translations whose English has a newer version, those nobody has touched since first (handled_in_localazy: false). " +
+            "handled_in_localazy: true means Localazy flagged the string or a reviewer has dealt with it since. " +
+            "previous_source is only known when this server saw the change happen. Show these strings to the user; a translation may still be right, " +
+            "and one the user confirms is settled with submit_translations and confirm_unchanged: true. Strings confirmed that way are not listed again until their English changes."
           : undefined,
       queues,
       unavailable: Object.keys(unavailable).length ? unavailable : undefined,

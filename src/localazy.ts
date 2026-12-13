@@ -72,7 +72,7 @@ export class LocalazyError extends Error {
  * parsing so it survives as a string.
  */
 export function parseLossless(text: string): unknown {
-  return JSON.parse(text.replace(/("vid"\s*:\s*)(-?\d+)/g, '$1"$2"'));
+  return JSON.parse(text.replace(/("(?:vid|event)"\s*:\s*)(-?\d+)/g, '$1"$2"'));
 }
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<{
@@ -219,7 +219,7 @@ export class LocalazyClient {
     let next: string | undefined;
     let pages = 0;
     do {
-      const params = new URLSearchParams({ limit: "1000" });
+      const params = new URLSearchParams({ limit: "1000", event: "true" });
       if (query.extraInfo) params.set("extra_info", "true");
       if (query.deprecated) params.set("deprecated", "true");
       if (query.unapproved) params.set("unapproved", "true");

@@ -33,20 +33,20 @@ const web: FakeProject = {
         k("w7", ["action", "save"], "Save", "-17"),
       ],
       de_DE: [
-        k("w1", ["action", "cancel"], "Abbrechen", "-6281669567618189974"),
-        k("w2", ["action", "expand"], "Ausklappen", "-22"),
-        k("w3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "-23"),
-        k("w7", ["action", "save"], "Sichern", "-27"),
+        k("w1", ["action", "cancel"], "Abbrechen", "6281669567618189974"),
+        k("w2", ["action", "expand"], "Ausklappen", "22"),
+        k("w3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "23"),
+        k("w7", ["action", "save"], "Sichern", "27"),
       ],
       "de_DE+unapproved": [
-        k("w1", ["action", "cancel"], "Abbrechen", "-6281669567618189974"),
-        k("w2", ["action", "expand"], "Ausklappen", "-22"),
-        k("w3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "-23"),
+        k("w1", ["action", "cancel"], "Abbrechen", "6281669567618189974"),
+        k("w2", ["action", "expand"], "Ausklappen", "22"),
+        k("w3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "23"),
         // a candidate over an approved translation
-        k("w7", ["action", "save"], "Speichern", "-99"),
+        k("w7", ["action", "save"], "Speichern", "99"),
       ],
       // Localazy answers for a code the project does not list.
-      de: [k("w1", ["action", "cancel"], "Falsch", "-1")],
+      de: [k("w1", ["action", "cancel"], "Falsch", "1")],
     },
   },
 };
@@ -61,9 +61,9 @@ const x: FakeProject = {
   keys: {
     c1: {
       en: [k("x1", ["action", "start_chat"], "Start chat", "-31"), k("x2", ["action", "expand"], "Expand", "-32"), k("x3", ["common", "pending"], "Pending", "-33")],
-      de: [k("x1", ["action", "start_chat"], "Chat starten", "-41"), k("x2", ["action", "expand"], "Erweitern", "-42")],
+      de: [k("x1", ["action", "start_chat"], "Chat starten", "41"), k("x2", ["action", "expand"], "Erweitern", "42")],
       // a candidate for a key that has no approved translation
-      "de+unapproved": [k("x1", ["action", "start_chat"], "Chat starten", "-41"), k("x2", ["action", "expand"], "Erweitern", "-42"), k("x3", ["common", "pending"], "Ausstehend", "-43")],
+      "de+unapproved": [k("x1", ["action", "start_chat"], "Chat starten", "41"), k("x2", ["action", "expand"], "Erweitern", "42"), k("x3", ["common", "pending"], "Ausstehend", "43")],
     },
   },
 };
@@ -202,7 +202,7 @@ describe("reading projects", () => {
       unknown_keys: string[];
     };
     const by = Object.fromEntries(r.strings.map((s) => [s.key, s]));
-    expect(by["action|cancel"]).toMatchObject({ state: "translated", translation: "Abbrechen", vid: "-6281669567618189974" });
+    expect(by["action|cancel"]).toMatchObject({ state: "translated", translation: "Abbrechen", vid: "6281669567618189974" });
     expect(by["new_string"]).toMatchObject({ state: "untranslated", translation: null, character_limit: 20, note_for_translators: "Shown on the start page" });
     expect(by["action|save"]).toMatchObject({ state: "pending_review", translation: "Sichern", waiting_for_approval: "Speichern" });
     expect(by["unread"]).toMatchObject({ source: { one: "%(count)s message", other: "%(count)s messages" } });
@@ -279,13 +279,55 @@ describe("reading projects", () => {
     const { service } = setup(config, tokens, [changing, x]);
     await service.setWorkingLanguage("de", never);
     await service.getStrings("web", ["action|cancel"]);
-    (changing.keys.f1!.en![0] as { value: string }).value = "Cancel now";
+    // A changed English text comes with a new, larger version id.
+    Object.assign(changing.keys.f1!.en![0] as object, { value: "Cancel now", vid: "9000000000000000000" });
     await service.refreshCache("web", "all");
     const r = (await service.listOutstanding("web", "source_changed", undefined, 50, 0)) as {
       queues: { source_changed: { strings: { key: string; previous_source: string; source: string }[] } };
     };
     expect(r.queues.source_changed.strings).toHaveLength(1);
     expect(r.queues.source_changed.strings[0]).toMatchObject({ key: "action|cancel", previous_source: "Cancel", source: "Cancel now" });
+  });
+
+  it("finds translations older than their English from the version ids alone, untouched ones first", async () => {
+    const p: FakeProject = {
+      token: "tok-v-read-00000000",
+      id: "v",
+      languages: [
+        { id: 1, code: "en" },
+        { id: 3, code: "de" },
+      ],
+      keys: {
+        f1: {
+          en: [
+            k("v1", ["fresh"], "Unchanged", "-50", { event: "-50" }),
+            k("v2", ["flagged"], "Changed, flagged by Localazy", "80", { event: "80" }),
+            k("v3", ["silent"], "Changed, nobody looked", "80", { event: "80" }),
+            k("v4", ["no_events"], "Changed, events unknown", "80"),
+            k("v5", ["untranslated"], "Changed, untranslated", "80", { event: "80" }),
+          ],
+          de: [
+            k("v1", ["fresh"], "Unverändert", "60", { event: "60" }),
+            k("v2", ["flagged"], "Alt", "60", { event: "90" }),
+            k("v3", ["silent"], "Alt", "60", { event: "60" }),
+            k("v4", ["no_events"], "Alt", "60"),
+          ],
+        },
+      },
+    };
+    const { service } = setup({ projects: { v: { projectId: "v", keyJoiner: "." } } }, { v: { read: p.token } }, [p]);
+    await service.setWorkingLanguage("de", never);
+    const r = (await service.listOutstanding("v", "source_changed", undefined, 50, 0)) as {
+      queues: { source_changed: { total: number; strings: Record<string, unknown>[] } };
+    };
+    expect(r.queues.source_changed.total).toBe(3);
+    expect(r.queues.source_changed.strings.map((s) => s.key)).toEqual(["silent", "no_events", "flagged"]);
+    expect(r.queues.source_changed.strings[0]).toMatchObject({ source_changed: true, handled_in_localazy: false });
+    expect(r.queues.source_changed.strings[1]).not.toHaveProperty("handled_in_localazy");
+    expect(r.queues.source_changed.strings[2]).toMatchObject({ handled_in_localazy: true });
+    expect(r.queues.source_changed.strings[0]).not.toHaveProperty("previous_source");
+    const status = (await service.getStatus("v")) as { projects: { v: { from_key_data: Record<string, number> } } };
+    expect(status.projects.v.from_key_data).toMatchObject({ source_changed: 3, source_changed_unhandled: 1 });
   });
 });
 

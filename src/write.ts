@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Audit, AuditLine, WriteKind } from "./audit.js";
 import type { Cache } from "./cache.js";
 import type { Config, TokenStore } from "./config.js";
+import type { Confirmations } from "./confirmed.js";
 import type { Glossary } from "./glossary.js";
 import { normalise } from "./consistency.js";
 import { toLocalazyWrite, valuesEqual } from "./keys.js";
@@ -33,6 +34,12 @@ export interface SubmitItem {
   /** The approved translation the caller read. Left out (or null) if there was none. */
   existing?: Value | null;
   new: Value;
+  /**
+   * Write the approved translation again, unchanged, as confirmation that it still fits after
+   * the English changed. Only for a string in the source_changed state; `new` must equal the
+   * approved translation. The new version clears Localazy's "source changed" state.
+   */
+  confirm_unchanged?: boolean;
   note?: string;
   warnings_accepted?: string[];
   warnings_reason?: string;
@@ -52,7 +59,7 @@ export class Rejection extends Error {
   }
 }
 
-type Action = "new" | "change" | "approve" | "unchanged" | "restore";
+type Action = "new" | "change" | "approve" | "unchanged" | "confirm" | "restore";
 
 interface Planned {
   entry: Entry;
@@ -88,6 +95,8 @@ export class Writer {
   glossary?: Glossary;
   /** Set when the server is wired up: files for a manual upload, made before the first write. */
   restoreFiles?: RestoreFiles;
+  /** Set when the server is wired up: records confirmations that Localazy keeps no trace of. */
+  confirmations?: Confirmations;
 
   constructor(
     private readonly config: Config,
@@ -253,12 +262,24 @@ export class Writer {
       if (entry.deprecated) errors.push({ code: "deprecated", message: "The key is deprecated" });
 
       if (entry.candidate && valuesEqual(entry.candidate.value, item.new)) p.action = "approve";
-      else if (entry.current && valuesEqual(entry.current.value, item.new)) p.action = "unchanged";
+      else if (entry.current && valuesEqual(entry.current.value, item.new)) p.action = item.confirm_unchanged ? "confirm" : "unchanged";
       else if (!entry.current) p.action = "new";
+
+      if (item.confirm_unchanged && p.action !== "confirm") {
+        errors.push({ code: "confirm_unchanged", message: "confirm_unchanged needs new to equal the approved translation exactly" });
+      } else if (p.action === "confirm" && !entry.sourceChanged) {
+        errors.push({ code: "confirm_unchanged", message: "confirm_unchanged is only for a string whose English changed after the translation was written (source_changed)" });
+      }
 
       if (p.action === "unchanged") {
         if (entry.candidate) p.notes.push("Identical to the approved translation. The translation waiting for approval stays waiting.");
         if (p.accepted.length) errors.push({ code: "warnings_accepted", message: "warnings_accepted given for an item that changes nothing" });
+        if (entry.sourceChanged) {
+          p.notes.push(
+            "The English changed after this translation was written. If the user confirms that the translation still fits, resend with confirm_unchanged: true: " +
+              "the translation is then written again, which settles the string.",
+          );
+        }
       } else {
         const r = validate(entry.source, item.new, { lang: code, limit: entry.limit, icuPlurals: cfg.icuPlurals, glossary: this.glossary?.effective(project, lang) });
         errors.push(...r.errors);
@@ -280,6 +301,12 @@ export class Writer {
         if (accepted.size > 0 && !(item.warnings_reason ?? "").trim()) errors.push({ code: "reason_missing", message: "warnings_accepted needs a reason in warnings_reason" });
         if (entry.candidate && p.action !== "approve") p.notes.push("A translation from someone else is waiting for approval; this write supersedes it.");
         if (p.action === "approve") p.notes.push("Approves the waiting translation as it is. The approved version carries the token owner's name.");
+        if (p.action === "confirm") {
+          p.notes.push(
+            "Writes the existing translation again, checked against the new English, as confirmation. For a string Localazy flagged itself this makes a new version and clears its state; " +
+              "for any other string Localazy keeps the old version and this server records the confirmation instead.",
+          );
+        }
         const elsewhere = this.sameEnglishElsewhere(entry, item.new, lang);
         if (elsewhere) p.notes.push(elsewhere);
       }
@@ -510,7 +537,21 @@ export class Writer {
         if (s.status !== "sent") continue;
         const e = after.get(p.entry.keyId);
         if (e?.current && valuesEqual(e.current.value, p.value)) {
-          s.status = p.action === "approve" ? "approved_as_is" : p.action === "restore" ? "restored" : "written";
+          if (p.action === "confirm" && e.current.vid === p.entry.current?.vid) {
+            // Localazy reuses the version for identical text unless it flagged the string itself.
+            s.status = "confirmed_locally";
+            s.message = "Localazy kept the existing version, so nothing changed there. ";
+            try {
+              this.confirmations?.record(project, lang, p.entry, this.session);
+              s.message += this.confirmations
+                ? "This server has recorded the confirmation and leaves the string out of source_changed until its English changes again."
+                : "This build keeps no record of confirmations, so the string stays listed.";
+            } catch (err) {
+              s.message += `The confirmation could not be recorded (${(err as Error).message}), so the string stays listed.`;
+            }
+          } else {
+            s.status = p.action === "approve" ? "approved_as_is" : p.action === "restore" ? "restored" : p.action === "confirm" ? "confirmed_unchanged" : "written";
+          }
         } else if (e?.candidate && valuesEqual(e.candidate.value, p.value)) {
           s.status = "stored_but_waiting_for_approval";
           s.message = "Localazy stored it as a suggestion, not as the approved translation. The token's role may be too low.";
@@ -533,7 +574,8 @@ export class Writer {
       language_code: code,
       session: this.session,
       summary: {
-        confirmed: count("written", "approved_as_is", "restored"),
+        confirmed: count("written", "approved_as_is", "restored", "confirmed_unchanged"),
+        confirmed_locally: count("confirmed_locally") || undefined,
         sent_unverified: verified ? undefined : count("sent"),
         not_as_expected: count("stored_but_waiting_for_approval", "sent_but_not_confirmed") || undefined,
         failed: count("failed"),
@@ -547,6 +589,7 @@ export class Writer {
       problems: problems.length ? problems : undefined,
       items: plan.map((p) => ({ key: p.entry.key, file: p.entry.file, ...status.get(p)!, value: p.value, previous: p.entry.current?.value ?? null })),
       undo: kind === "submit" && count("written", "approved_as_is", "stored_but_waiting_for_approval", "sent_but_not_confirmed", "sent") ? `restore_translations with source { "session": "${this.session}" }` : undefined,
+      note: count("confirmed_unchanged", "confirmed_locally") ? "A confirmed translation has the same text as before; there is nothing to undo for it." : undefined,
     };
   }
 

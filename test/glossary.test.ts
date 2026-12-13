@@ -39,7 +39,7 @@ function projects(): FakeProject[] {
             k("w4", ["beacons"], "Hide these beacons", "-14"),
             k("w5", ["call"], "Start Beacon Call", "-15"),
           ],
-          de_DE: [k("w1", ["room", "leave"], "Chat verlassen", "-21"), k("w2", ["msg", "send"], "Nachrichten an %(name)s senden", "-22")],
+          de_DE: [k("w1", ["room", "leave"], "Chat verlassen", "21"), k("w2", ["msg", "send"], "Nachrichten an %(name)s senden", "22")],
         },
       },
       glossary: [term("room", "Raum", {}, "de_DE"), term("Beacon Call", null, { translateTerm: false })],
@@ -51,7 +51,7 @@ function projects(): FakeProject[] {
         { id: 1, code: "en" },
         { id: 3, code: "de" },
       ],
-      keys: { c1: { en: [k("x1", ["leave"], "Leave room", "-31")], de: [k("x1", ["leave"], "Chat verlassen", "-41")] } },
+      keys: { c1: { en: [k("x1", ["leave"], "Leave room", "-31")], de: [k("x1", ["leave"], "Chat verlassen", "41")] } },
       glossary: [term("room", "Chat"), term("message", "Nachricht"), term("beacon", "Beacon", { translateTerm: false }), term("homeserver", null), term("thread", "Thread")],
     },
     {

@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { Audit } from "../src/audit.js";
 import { Cache } from "../src/cache.js";
+import { Confirmations } from "../src/confirmed.js";
 import { loadConfig, TokenStore, type Paths } from "../src/config.js";
 import { Glossary } from "../src/glossary.js";
 import { WorkingLanguage } from "../src/language.js";
@@ -30,6 +31,8 @@ export interface FakeProject {
   refuse?: string[];
   /** Store writes as suggestions, as Localazy does for a role below reviewer. */
   asSuggestion?: boolean;
+  /** Keep the existing version when the written text equals the approved translation, as Localazy does for a string it did not flag. */
+  reuseIdentical?: boolean;
 }
 
 interface FakeKey {
@@ -66,8 +69,12 @@ export function fakeLocalazy(projects: FakeProject[]) {
       for (const file of Object.values(p.keys)) {
         const src = (Object.values(file)[0] as FakeKey[]).find((x) => x.id === keyId);
         if (!src) continue;
+        const existing = (file[lang] as FakeKey[] | undefined)?.find((x) => x.id === keyId);
+        if (p.reuseIdentical && existing && JSON.stringify(existing.value) === JSON.stringify(stored)) {
+          return { status: 200, text: async () => `{"result":true,"versionId":"_a${existing.vid.replace(/^-/, "")}"}` };
+        }
         version += 1n;
-        const fresh = { ...src, value: stored, vid: `-${version}` };
+        const fresh = { ...src, value: stored, vid: `${version}` };
         const put = (name: string) => {
           const list = (file[name] ??= []) as FakeKey[];
           const i = list.findIndex((x) => x.id === keyId);
@@ -116,7 +123,7 @@ export function fakeLocalazy(projects: FakeProject[]) {
       const lang = decodeURIComponent(m[2]!) + (u.searchParams.get("unapproved") === "true" ? "+unapproved" : "");
       const list = p.keys[m[1]!]?.[lang] ?? p.keys[m[1]!]?.[lang.replace("+unapproved", "")] ?? [];
       // vid is written as a bare 64-bit number, as Localazy does.
-      const body = JSON.stringify({ keys: list }).replace(/"vid":"(-?\d+)"/g, '"vid":$1');
+      const body = JSON.stringify({ keys: list }).replace(/"(vid|event)":"(-?\d+)"/g, '"$1":$2');
       return { status: 200, text: async () => body };
     }
     return { status: 404, text: async () => "{}" };
@@ -160,6 +167,9 @@ export function setup(paths: Paths, config: unknown, tokens: unknown, projects: 
   const glossary = new Glossary(cfg, paths, store, cache, now);
   service.glossary = glossary;
   writer.glossary = glossary;
+  const confirmations = new Confirmations(paths.confirmedDir, now);
+  service.confirmations = confirmations;
+  writer.confirmations = confirmations;
   // Not attached to the service or the writer: a test that wants restore files attaches them.
   const restoreFiles = new RestoreFiles(paths.restoreDir, cfg.snapshotDays, cfg.backupDir, cache, client, store, now);
   return { service, cache, language, writer, audit, snapshots, restoreFiles, requests: fake.requests, bodies: fake.bodies };

@@ -54,6 +54,8 @@ export interface Paths {
   dataDir: string;
   /** Files for uploading to Localazy by hand, one folder per project, language and time. */
   restoreDir: string;
+  /** Translations the user confirmed after their English changed, where Localazy kept the old version. */
+  confirmedDir: string;
   /** One audit file per day, `<YYYY-MM-DD>.jsonl`. Never pruned. */
   auditDir: string;
   /** The server's own activity log: start, client, tool calls by name. No string content, no tokens. */
@@ -88,6 +90,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env, platform: Nod
     cacheDir: join(dataBase, "cache"),
     snapshotDir: join(dataBase, "snapshots"),
     restoreDir: join(dataBase, "restore-files"),
+    confirmedDir: join(dataBase, "confirmed"),
     auditDir: join(dataBase, "audit"),
     logFile: join(dataBase, "server.log"),
   };

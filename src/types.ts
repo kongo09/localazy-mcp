@@ -16,6 +16,8 @@ export interface RawKey {
   value: unknown;
   /** 64-bit integer, kept as a string. */
   vid: string;
+  /** Number of the key's last modification event, a 64-bit integer kept as a string; absent when Localazy does not send it. */
+  event?: string;
   hidden?: boolean;
   /** -1 = not deprecated. */
   deprecated?: number;
@@ -58,6 +60,8 @@ export type KeyState = "translated" | "untranslated" | "pending_review";
 export interface TargetVersion {
   value: Value;
   vid: string;
+  /** Last modification event of the translation, when Localazy sent it. */
+  event?: string;
 }
 
 /** One source key joined with its translation in the working language. */
@@ -71,6 +75,8 @@ export interface Entry {
   /** Path joined the way the project's code writes it. */
   key: string;
   source: Value;
+  /** Version id of the English. */
+  sourceVid: string;
   hidden: boolean;
   deprecated: boolean;
   limit: number | null;
@@ -80,7 +86,22 @@ export interface Entry {
   /** Translation waiting for approval, if any. */
   candidate: TargetVersion | null;
   state: KeyState;
-  /** True when the English changed after the translation was made (derived locally, best effort). */
+  /**
+   * True when the English has a newer version than the approved translation: the source changed
+   * after the translation was written. Version ids grow with time, so this needs no history.
+   */
   sourceChanged: boolean;
+  /**
+   * For a changed source: true when the translation was touched after the English changed without
+   * getting a new version, which is what Localazy's "source changed" flag or a reviewer's clearing
+   * of it does; false when nobody has touched it since; undefined when Localazy sent no event numbers.
+   */
+  handledSinceChange?: boolean;
+  /** The English before the change, when this server saw the change happen. */
   previousSource?: Value;
+  /**
+   * For a changed source: true when the user confirmed the translation against this very English
+   * through this server and Localazy kept the old version (see Confirmations). Set by the service.
+   */
+  confirmedLocally?: boolean;
 }

@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { Cache } from "./cache.js";
+import { Confirmations } from "./confirmed.js";
 import { loadConfig, redact, resolvePaths, tokenFileWarning, TokenStore } from "./config.js";
 import { WorkingLanguage, type Confirm } from "./language.js";
 import { LocalazyClient, RateLimiter } from "./localazy.js";
@@ -90,6 +91,9 @@ function main(): void {
   const restoreFiles = new RestoreFiles(paths.restoreDir, config.snapshotDays, config.backupDir, cache, client, tokens, undefined, log);
   service.restoreFiles = restoreFiles;
   writer.restoreFiles = restoreFiles;
+  const confirmations = new Confirmations(paths.confirmedDir);
+  service.confirmations = confirmations;
+  writer.confirmations = confirmations;
   const writable = projectNames.filter((p) => writer.writeBlock(p) === undefined);
 
   const server = new McpServer({ name: "localazy", version: "0.2.0" }, { instructions: INSTRUCTIONS(writable.length > 0, Math.min(config.batchSize, MAX_ITEMS)) });
@@ -187,7 +191,8 @@ function main(): void {
     {
       title: "Translation status",
       description:
-        "Per project: how many strings are translated, untranslated and waiting for approval in the working language, next to Localazy's own counts. A good first call after setting the language.",
+        "Per project: how many strings are translated, untranslated, waiting for approval and translated before their English last changed, " +
+        "in the working language, next to Localazy's own counts. A good first call after setting the language.",
       inputSchema: { project: projectAll, lang },
       annotations: readOnly,
     },
@@ -247,7 +252,8 @@ function main(): void {
       title: "List outstanding work",
       description:
         "The work queues: strings without a translation, translations waiting for approval (shown next to the current approved text), " +
-        "and strings whose source text probably changed. Hidden and deprecated strings are left out. Fetches fresh data if the cache is older than 15 minutes.",
+        "and approved translations whose English changed after they were written (source_changed), including the ones Localazy's interface does not show. " +
+        "Hidden and deprecated strings are left out. Fetches fresh data if the cache is older than 15 minutes.",
       inputSchema: {
         project: projectAll,
         state: z.enum(["untranslated", "pending_review", "source_changed", "all"]).default("all"),
@@ -346,6 +352,13 @@ function main(): void {
           english: value.describe("The English source text exactly as read, in the same shape as the key (string, plural object, list)"),
           existing: value.nullable().optional().describe("The approved translation you read for this key, exactly. Leave the field out if the string has none."),
           new: value.describe('The new translation to write: a string; for a plural key an object such as {"one": "...", "other": "..."} (no @ prefix); for an array key a list of strings. Written exactly as given.'),
+          confirm_unchanged: z
+            .boolean()
+            .optional()
+            .describe(
+              "Only for a string listed as source_changed, after the user confirmed that the existing translation still fits the changed English: " +
+                "true writes the translation again unchanged (new must equal the approved translation), which clears Localazy's source-changed state. Leave out otherwise.",
+            ),
           note: z.string().optional().describe("Optional short remark for the user and the audit log. Leave out if there is nothing to say."),
           warnings_accepted: z.array(z.string()).optional().describe("Warning codes the user accepted for this item. Must name exactly the warnings the item raises. Needs warnings_reason. Leave out otherwise."),
           warnings_reason: z.string().optional().describe("Why the accepted warnings are fine, in the user's words"),

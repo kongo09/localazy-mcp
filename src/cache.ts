@@ -407,15 +407,23 @@ export function buildEntry(
   const toVersion = (k: RawKey | undefined) => {
     if (!k) return null;
     const value = fromLocalazy(k.value);
-    return isEmptyValue(value) ? null : { value, vid: k.vid };
+    return isEmptyValue(value) ? null : { value, vid: k.vid, event: k.event };
   };
   const current = toVersion(approved);
   const latest = toVersion(unapproved);
   // The fetch with unapproved translations shows the candidate in place of the approved one.
   const candidate = latest && (!current || latest.vid !== current.vid) ? latest : null;
   const state = candidate ? "pending_review" : current ? "translated" : "untranslated";
-  const sourceChanged =
-    change !== undefined && current !== null && change.targetVids[lang] !== undefined && change.targetVids[lang] === current.vid;
+  // Version ids and event numbers grow with time: a source version newer than the approved
+  // translation's means the English changed after the translation was written.
+  const sourceChanged = current !== null && newer(raw.vid, current.vid) === true;
+  const handledSinceChange = sourceChanged ? newer(current!.event, raw.event) : undefined;
+  // The English before the change is only known when this server saw the change and the
+  // translation has not changed since.
+  const previousSource =
+    sourceChanged && change !== undefined && change.targetVids[lang] !== undefined && change.targetVids[lang] === current!.vid
+      ? change.previous
+      : undefined;
   return {
     project,
     fileId: file.id,
@@ -424,6 +432,7 @@ export function buildEntry(
     path: raw.key,
     key: joinKey(raw.key, joiner),
     source: fromLocalazy(raw.value),
+    sourceVid: raw.vid,
     hidden: raw.hidden === true,
     deprecated: raw.deprecated !== undefined && raw.deprecated !== -1,
     limit: raw.limit !== undefined && raw.limit > 0 ? raw.limit : null,
@@ -432,6 +441,13 @@ export function buildEntry(
     candidate,
     state,
     sourceChanged,
-    previousSource: sourceChanged ? change!.previous : undefined,
+    handledSinceChange,
+    previousSource,
   };
+}
+
+/** Whether `a` is a newer 64-bit id than `b`; undefined when either is missing or not a number. */
+function newer(a: string | undefined, b: string | undefined): boolean | undefined {
+  if (a === undefined || b === undefined || !/^-?\d+$/.test(a) || !/^-?\d+$/.test(b)) return undefined;
+  return BigInt(a) > BigInt(b);
 }

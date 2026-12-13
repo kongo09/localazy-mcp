@@ -43,10 +43,10 @@ function project(): FakeProject {
           k("a5", ["left", "only"], "Untranslated", "-15"),
         ],
         de: [
-          k("a1", ["action", "cancel"], "Abbrechen", "-21"),
-          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "-23"),
+          k("a1", ["action", "cancel"], "Abbrechen", "21"),
+          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "23"),
           // translated, and the same as the English
-          k("a4", ["brand"], "Beacon", "-24"),
+          k("a4", ["brand"], "Beacon", "24"),
         ],
       },
     },

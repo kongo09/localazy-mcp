@@ -34,17 +34,17 @@ function project(): FakeProject {
           k("a7", ["more"], "More...", "-17"),
         ],
         de: [
-          k("a1", ["action", "cancel"], "Abbrechen", "-6281669567618189974"),
-          k("a2", ["action", "save"], "Sichern", "-22"),
-          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "-23"),
-          k("a4", ["greeting"], "Hallo %(name)s", "-24"),
+          k("a1", ["action", "cancel"], "Abbrechen", "6281669567618189974"),
+          k("a2", ["action", "save"], "Sichern", "22"),
+          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "23"),
+          k("a4", ["greeting"], "Hallo %(name)s", "24"),
         ],
         "de+unapproved": [
-          k("a1", ["action", "cancel"], "Abbrechen", "-6281669567618189974"),
+          k("a1", ["action", "cancel"], "Abbrechen", "6281669567618189974"),
           // a suggestion over an approved translation
-          k("a2", ["action", "save"], "Speichern", "-99"),
-          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "-23"),
-          k("a4", ["greeting"], "Hallo %(name)s", "-24"),
+          k("a2", ["action", "save"], "Speichern", "99"),
+          k("a3", ["unread"], { "@one": "%(count)s Nachricht", "@other": "%(count)s Nachrichten" }, "23"),
+          k("a4", ["greeting"], "Hallo %(name)s", "24"),
         ],
       },
     },
@@ -165,7 +165,7 @@ describe("submit_translations", () => {
     // Audit: intent before result, with the previous value and its exact version id.
     const lines = s.audit.read();
     expect(lines.map((l) => `${l.key}:${l.phase}`)).toEqual(["action.cancel:intent", "action.cancel:result", "new_string:intent", "new_string:result"]);
-    expect(lines[1]).toMatchObject({ ok: true, previous: "Abbrechen", previousVid: "-6281669567618189974", value: "Stopp", session: "test-session", kind: "submit" });
+    expect(lines[1]).toMatchObject({ ok: true, previous: "Abbrechen", previousVid: "6281669567618189974", value: "Stopp", session: "test-session", kind: "submit" });
     expect(lines[3]).toMatchObject({ previous: null, previousState: "untranslated", note: "first batch" });
     expect(lines[1]!.versionId).toMatch(/^_a\d+$/);
 
@@ -181,7 +181,7 @@ describe("submit_translations", () => {
     expect(names).toHaveLength(1);
     const snap = s.snapshots.load("app", "de", "latest");
     expect(snap.keys).toHaveLength(7);
-    expect(snap.keys.find((x) => x.key === "action.cancel")!.current).toEqual({ value: "Abbrechen", vid: "-6281669567618189974" });
+    expect(snap.keys.find((x) => x.key === "action.cancel")!.current).toEqual({ value: "Abbrechen", vid: "6281669567618189974" });
     expect(snap.keys.find((x) => x.key === "action.save")!.candidate).toMatchObject({ value: "Speichern" });
     // A second batch in the same session reuses it.
     const again = await write(s, [item("greeting", "Hi %(name)s", "Hallo %(name)s")]);
@@ -238,7 +238,7 @@ describe("submit_translations", () => {
     const items = [item("action.cancel", "Stopp", "Abbrechen")];
     await s.writer.submit("app", "de", items, true);
     // A colleague changes the string in Localazy; three minutes pass.
-    for (const list of ["de", "de+unapproved"]) (s.project.keys.f1![list]![0] as { value: string; vid: string }) = k("a1", ["action", "cancel"], "Verwerfen", "-500") as never;
+    for (const list of ["de", "de+unapproved"]) (s.project.keys.f1![list]![0] as { value: string; vid: string }) = k("a1", ["action", "cancel"], "Verwerfen", "500") as never;
     clock += 3 * 60_000;
     const e = await rejected(s.writer.submit("app", "de", items, false));
     expect(e.details.changed).toMatchObject([{ current_in_localazy: "Verwerfen" }]);
@@ -311,6 +311,58 @@ describe("submit_translations", () => {
     expect(r.items[0]!.status).toBe("unchanged");
     expect(posts(s.requests)).toEqual([]);
     expect(s.snapshots.list("app", "de")).toEqual([]);
+  });
+
+  it("writes an unchanged translation again only as confirmation after the English changed", async () => {
+    const p = project();
+    // The English of action.save got a newer version than its German translation.
+    (p.keys.f1!.en![1] as { vid: string }).vid = "6500000000000000000";
+    const s = await start(p);
+    // Without the flag: reported as unchanged, with a hint.
+    const dry = (await s.writer.submit("app", "de", [item("action.save", "Sichern", "Sichern")], true)) as { items: { action: string; notes?: string[] }[] };
+    expect(dry.items[0]!.action).toBe("unchanged");
+    expect(dry.items[0]!.notes?.join(" ")).toMatch(/confirm_unchanged/);
+    // The flag on a string whose English did not change, or with a different text, is refused.
+    const a = await rejected(s.writer.submit("app", "de", [item("action.cancel", "Abbrechen", "Abbrechen", { confirm_unchanged: true })], true));
+    expect(JSON.stringify(a.details)).toMatch(/only for a string whose English changed/);
+    const b = await rejected(s.writer.submit("app", "de", [item("action.save", "Speichern", "Sichern", { confirm_unchanged: true })], true));
+    expect(JSON.stringify(b.details)).toMatch(/needs new to equal/);
+    // With the flag: written again and verified.
+    const r = await write(s, [item("action.save", "Sichern", "Sichern", { confirm_unchanged: true })]);
+    expect(r.items[0]!.status).toBe("confirmed_unchanged");
+    expect(r.summary.confirmed).toBe(1);
+    expect(posts(s.requests)).toHaveLength(1);
+    expect(s.bodies).toEqual(["Sichern"]);
+  });
+
+  it("records a confirmation itself when Localazy keeps the old version, until the English changes again", async () => {
+    const p = project();
+    p.reuseIdentical = true;
+    (p.keys.f1!.en![1] as { vid: string }).vid = "6500000000000000000";
+    const s = await start(p);
+    type Queue = { queues: { source_changed: { total: number; strings: { key: string }[] } } };
+    const before = (await s.service.listOutstanding("app", "source_changed", undefined, 50, 0)) as Queue;
+    expect(before.queues.source_changed.strings.map((x) => x.key)).toEqual(["action.save"]);
+
+    const r = await write(s, [item("action.save", "Sichern", "Sichern", { confirm_unchanged: true })]);
+    expect(r.items[0]!.status).toBe("confirmed_locally");
+    expect(r.items[0]!.message).toMatch(/kept the existing version.*recorded/);
+    expect(r.summary).toMatchObject({ confirmed: 0, confirmed_locally: 1 });
+    expect(posts(s.requests)).toHaveLength(1);
+
+    // Settled: out of the queue, counted separately, still marked on the string itself.
+    const after = (await s.service.listOutstanding("app", "source_changed", undefined, 50, 0)) as Queue;
+    expect(after.queues.source_changed.total).toBe(0);
+    const status = (await s.service.getStatus("app")) as { projects: { app: { from_key_data: Record<string, number> } } };
+    expect(status.projects.app.from_key_data).toMatchObject({ source_changed: 0, confirmed_here: 1 });
+    const g = (await s.service.getStrings("app", ["action.save"])) as { strings: Record<string, unknown>[] };
+    expect(g.strings[0]).toMatchObject({ source_changed: true, confirmed_here: true });
+
+    // The English changes once more: the confirmation no longer applies.
+    (p.keys.f1!.en![1] as { vid: string }).vid = "6600000000000000000";
+    await s.service.refreshCache("app", "all");
+    const again = (await s.service.listOutstanding("app", "source_changed", undefined, 50, 0)) as Queue;
+    expect(again.queues.source_changed.strings.map((x) => x.key)).toEqual(["action.save"]);
   });
 
   it("treats result: false as a failure and does not attempt the items after it", async () => {
