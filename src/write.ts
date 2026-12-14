@@ -512,7 +512,7 @@ export class Writer {
    * English: where the client's approval prompt shows only the tool's arguments, those two are
    * what lets the user see where the comment goes.
    */
-  private async openComment(project: string, lang: string, key: string, source: string, file: string | undefined, tool: string): Promise<{ entry: Entry; code: string; now: Threads }> {
+  private async openComment(project: string, lang: string, key: string, source: string | undefined, file: string | undefined, tool: string): Promise<{ entry: Entry; code: string; now: Threads }> {
     const threads = this.comments;
     if (!threads) throw new Rejection("Comments are not available in this build. Nothing was written.");
     const { entries, code } = await this.open(project, lang);
@@ -520,6 +520,13 @@ export class Writer {
     if (hits.length === 0) throw new Rejection(`"${key}" was not found in "${project}". Nothing was written.`);
     if (hits.length > 1) throw new Rejection(`"${key}" is in several files of "${project}"; give which_file. Nothing was written.`, { files: hits.map((e) => e.file) });
     const entry = hits[0]!;
+    if (source === undefined) {
+      throw new Rejection(
+        `The call has no source, the English of the string. ${tool} requires it, together with the key's name, so that the approval prompt shows which string the comment is for. ` +
+          "If source is not among this tool's arguments, the client still holds the tool list from before it was added: tell the user to start a new conversation (or restart the client), then try again. Nothing was written.",
+        { key: entry.key, file: entry.file, source: entry.source },
+      );
+    }
     if (keyOrLink(key) !== key || (key === entry.keyId && key !== entry.key)) {
       throw new Rejection(
         `Give the key by its name, "${entry.key}", not by its id or a link, so the user sees in the approval prompt which string the comment is for. Nothing was written.`,
@@ -575,7 +582,7 @@ export class Writer {
    * been read with get_comments in this session and be unchanged; the user is asked through
    * `confirm` before anything is sent.
    */
-  async addComment(project: string, lang: string, key: string, source: string, text: string, confirm: Confirm, file?: string): Promise<unknown> {
+  async addComment(project: string, lang: string, key: string, source: string | undefined, text: string, confirm: Confirm, file?: string): Promise<unknown> {
     const body = text.trim();
     if (!body) throw new Rejection("The comment is empty. Nothing was written.");
     const { entry, code } = await this.openComment(project, lang, key, source, file, "add_comment");
@@ -655,7 +662,7 @@ export class Writer {
    * in its audit log), and only while it is the last comment of its thread, so that nobody's
    * reply is left hanging. Same read and confirmation gates as add_comment.
    */
-  async changeComment(kind: "edit" | "delete", project: string, lang: string, key: string, source: string, commentId: string, text: string | undefined, confirm: Confirm, file?: string): Promise<unknown> {
+  async changeComment(kind: "edit" | "delete", project: string, lang: string, key: string, source: string | undefined, commentId: string, text: string | undefined, confirm: Confirm, file?: string): Promise<unknown> {
     const tool = kind === "edit" ? "edit_comment" : "delete_comment";
     const body = (text ?? "").trim();
     if (kind === "edit" && !body) throw new Rejection("The new text is empty. Nothing was changed.");

@@ -463,7 +463,9 @@ function main(): void {
     // Key name and English are required so that an approval prompt showing only the arguments
     // still tells the user which string the comment is for.
     const commentKey = z.string().describe("The key's name as the code writes it, as get_comments returned it. Not the Localazy key id and not a link: the user reads it in the approval prompt");
-    const commentSource = z.string().min(1).describe("The string's English exactly as get_comments returned it (for a plural, one of its forms); checked against Localazy, so the user sees in the approval prompt which string this is");
+    // Optional in the schema only so that a client still holding the tool list from before this
+    // argument existed gets the server's explanation instead of a bare validation error.
+    const commentSource = z.string().optional().describe("The string's English exactly as get_comments returned it (for a plural, one of its forms); checked against Localazy, so the user sees in the approval prompt which string this is. Required: a call without it is refused");
     const commentId = z.string().describe("The comment's id, as get_comments or add_comment returned it");
     const whichFile = z.string().optional().describe("Only when the key exists in several files of the project");
 

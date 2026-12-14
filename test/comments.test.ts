@@ -259,6 +259,10 @@ describe("add_comment", () => {
     });
     await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel?", "_c_de2", undefined, yes)).rejects.toThrow(/does not match the English/);
     expect(commentRequests(s.requests).filter((r) => !r.startsWith("GET"))).toHaveLength(0);
+    // A client holding the tool list from before source existed sends none: refused with the reason.
+    await expect(s.writer.addComment("app", "de", "a1", undefined, "Hallo", yes)).rejects.toThrow(/has no source.*new conversation/s);
+    await expect(s.writer.changeComment("edit", "app", "de", "action.cancel", undefined, "_c_de2", "Neu", yes)).rejects.toThrow(/has no source/);
+    expect(commentRequests(s.requests).filter((r) => !r.startsWith("GET"))).toHaveLength(0);
     // Spacing does not matter; another path spelling of the name is still a name.
     const r = (await s.writer.addComment("app", "de", "action|cancel", "  Cancel ", "Hallo", yes)) as { status: string };
     expect(r.status).toBe("added");
