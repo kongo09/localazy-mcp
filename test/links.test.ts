@@ -146,7 +146,9 @@ describe("resolve_link", () => {
     expect(c.strings.map((x) => x.key)).toEqual(["action.cancel"]);
     const sweep = (await s.service.checkComments("web", "any", undefined, [LINK], 20, 0, false)) as { selected: number };
     expect(sweep.selected).toBe(1);
-    const added = (await s.writer.addComment("web", "de", LINK, "Per Link.", yes)) as { status: string; key: string };
+    // A write wants the key by name, so the approval prompt shows it.
+    await expect(s.writer.addComment("web", "de", LINK, "Cancel", "Per Link.", yes)).rejects.toThrow(/by its name, "action.cancel"/);
+    const added = (await s.writer.addComment("web", "de", "action.cancel", "Cancel", "Per Link.", yes)) as { status: string; key: string };
     expect(added).toMatchObject({ status: "added", key: "action.cancel" });
   });
 });

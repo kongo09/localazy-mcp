@@ -65,11 +65,12 @@ The discussion comments of Localazy's editor come from an endpoint Localazy does
 
 1. The string's threads in the source language and the working language must have been read with `get_comments` (or `resolve_link`, or shown by `preview_translations`) in this server session, within the last 30 minutes. A read for reference in another language does not count.
 2. Both threads are read again and must be unchanged since that read; a new or edited comment refuses the call and is returned, so you see it before deciding again.
-3. You are asked: through the client's own question where the client can show one (MCP elicitation), otherwise through the client's approval prompt for the call, which shows the project, language, key and text. A decline is recorded in the activity log and the string's comments have to be read again before a new attempt.
-4. A line in the audit log, the request, a second line with the result (`kind: "comment"`, the text as `value`, the comment's id). Comments do not count against the daily cap and are not undone by `restore_translations`; `list_backups` counts them separately.
-5. The thread is read back and the result says whether the comment is in it.
+3. The key must be given by its name, not by its Localazy id or a link, and the call must repeat the string's English, which is checked against Localazy (spacing aside; for a plural, one of its forms). Where the approval prompt shows only the call's arguments, these two tell you which string the comment is for.
+4. You are asked: through the client's own question where the client can show one (MCP elicitation), which shows the key, file, English, current translation and the comment, otherwise through the client's approval prompt for the call, which shows the project, language, key, English and text. A decline is recorded in the activity log and the string's comments have to be read again before a new attempt.
+5. A line in the audit log, the request, a second line with the result (`kind: "comment"`, the text as `value`, the comment's id). Comments do not count against the daily cap and are not undone by `restore_translations`; `list_backups` counts them separately.
+6. The thread is read back and the result says whether the comment is in it.
 
-`edit_comment` and `delete_comment` go through the same steps, with two more checks before the question: the comment's id must be in the audit log as a successful `add_comment` for that project and language and the same key, and the comment must be the last of its thread as read in step 2. The audit lines are `comment_edit` (old and new text) and `comment_delete` (the text). An edited comment shows as edited in Localazy. These are the only `PUT` and `DELETE` requests the server can send.
+`edit_comment` and `delete_comment` go through the same steps, with two more checks before the question: the comment's id must be in the audit log as a successful `add_comment` for that project and language and the same key, and the comment must be the last of its thread as read in step 2. They too need the key's name and its English. The audit lines are `comment_edit` (old and new text) and `comment_delete` (the text). An edited comment shows as edited in Localazy. These are the only `PUT` and `DELETE` requests the server can send.
 
 ## Tokens and data stay private
 

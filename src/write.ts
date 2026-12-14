@@ -82,6 +82,27 @@ function matchesFile(e: Entry, file: string | undefined): boolean {
   return file === undefined || e.file === file || e.file.endsWith(`/${file}`) || e.fileId === file;
 }
 
+/** Whether `given` is the English of a string, or one of its forms, up to spacing. */
+function sourceMatches(source: Value, given: string): boolean {
+  const squeeze = (s: string) => s.replace(/\s+/g, " ").trim();
+  const forms = typeof source === "string" ? [source] : Array.isArray(source) ? source : Object.values(source);
+  const g = squeeze(given);
+  return g !== "" && forms.some((f) => squeeze(f) === g);
+}
+
+/** The English of a string for a prompt: the text, or its forms one per line. */
+function sourceForPrompt(source: Value): string {
+  if (typeof source === "string") return source;
+  if (Array.isArray(source)) return source.join("\n");
+  return Object.entries(source).map(([k, v]) => `${k}: ${v}`).join("\n");
+}
+
+/** Key, file, English and current translation of a string, for an approval prompt. */
+function where(e: Entry): string {
+  const translation = e.current ? sourceForPrompt(e.current.value) : "(none)";
+  return `Key: ${e.key}\nFile: ${e.file}\nEnglish: ${sourceForPrompt(e.source)}\nTranslation: ${translation}`;
+}
+
 function matchesKey(e: Entry, key: string): boolean {
   const k = keyOrLink(key);
   return e.key === k || e.keyId === k || [".", "|", "_", "/"].some((j) => e.path.join(j) === k);
@@ -486,8 +507,12 @@ export class Writer {
    * The common ground of the comment tools: the project must be writable and the language the
    * working one, the key must resolve to one string, and its threads must have been read with
    * get_comments in this session and be unchanged since. Returns the current threads.
+   *
+   * The key must be given by its name, not by its id or a link, and `source` must repeat its
+   * English: where the client's approval prompt shows only the tool's arguments, those two are
+   * what lets the user see where the comment goes.
    */
-  private async openComment(project: string, lang: string, key: string, file: string | undefined, tool: string): Promise<{ entry: Entry; code: string; now: Threads }> {
+  private async openComment(project: string, lang: string, key: string, source: string, file: string | undefined, tool: string): Promise<{ entry: Entry; code: string; now: Threads }> {
     const threads = this.comments;
     if (!threads) throw new Rejection("Comments are not available in this build. Nothing was written.");
     const { entries, code } = await this.open(project, lang);
@@ -495,6 +520,18 @@ export class Writer {
     if (hits.length === 0) throw new Rejection(`"${key}" was not found in "${project}". Nothing was written.`);
     if (hits.length > 1) throw new Rejection(`"${key}" is in several files of "${project}"; give which_file. Nothing was written.`, { files: hits.map((e) => e.file) });
     const entry = hits[0]!;
+    if (keyOrLink(key) !== key || (key === entry.keyId && key !== entry.key)) {
+      throw new Rejection(
+        `Give the key by its name, "${entry.key}", not by its id or a link, so the user sees in the approval prompt which string the comment is for. Nothing was written.`,
+        { key: entry.key, file: entry.file, source: entry.source },
+      );
+    }
+    if (!sourceMatches(entry.source, source)) {
+      throw new Rejection(
+        `source does not match the English of "${entry.key}". Repeat the English exactly, so the user sees in the approval prompt which string the comment is for. Nothing was written.`,
+        { key: entry.key, file: entry.file, source: entry.source },
+      );
+    }
     const read = threads.lastRead(project, entry.keyId, code);
     if (read === undefined) {
       throw new Rejection(
@@ -538,14 +575,14 @@ export class Writer {
    * been read with get_comments in this session and be unchanged; the user is asked through
    * `confirm` before anything is sent.
    */
-  async addComment(project: string, lang: string, key: string, text: string, confirm: Confirm, file?: string): Promise<unknown> {
+  async addComment(project: string, lang: string, key: string, source: string, text: string, confirm: Confirm, file?: string): Promise<unknown> {
     const body = text.trim();
     if (!body) throw new Rejection("The comment is empty. Nothing was written.");
-    const { entry, code } = await this.openComment(project, lang, key, file, "add_comment");
+    const { entry, code } = await this.openComment(project, lang, key, source, file, "add_comment");
     const threads = this.comments!;
 
     const answer = await confirm(
-      `Claude wants to add a comment to "${entry.key}" in ${project}, language ${code}:\n\n${body}\n\n` +
+      `Claude wants to add a comment in ${project}, language ${code}, to this string:\n\n${where(entry)}\n\nThe comment:\n\n${body}\n\n` +
         "It is posted in Localazy under the name of the token's owner. This server can edit or delete it only while it is the last comment of its thread. Allow it?",
     );
     if (answer !== "yes") {
@@ -618,11 +655,11 @@ export class Writer {
    * in its audit log), and only while it is the last comment of its thread, so that nobody's
    * reply is left hanging. Same read and confirmation gates as add_comment.
    */
-  async changeComment(kind: "edit" | "delete", project: string, lang: string, key: string, commentId: string, text: string | undefined, confirm: Confirm, file?: string): Promise<unknown> {
+  async changeComment(kind: "edit" | "delete", project: string, lang: string, key: string, source: string, commentId: string, text: string | undefined, confirm: Confirm, file?: string): Promise<unknown> {
     const tool = kind === "edit" ? "edit_comment" : "delete_comment";
     const body = (text ?? "").trim();
     if (kind === "edit" && !body) throw new Rejection("The new text is empty. Nothing was changed.");
-    const { entry, code, now } = await this.openComment(project, lang, key, file, tool);
+    const { entry, code, now } = await this.openComment(project, lang, key, source, file, tool);
     const threads = this.comments!;
 
     const own = this.ownComment(project, lang, commentId);
@@ -650,8 +687,8 @@ export class Writer {
 
     const answer = await confirm(
       kind === "edit"
-        ? `Claude wants to change its comment on "${entry.key}" in ${project}, language ${code}, from:\n\n${current.text}\n\nto:\n\n${body}\n\nThe comment will show as edited. Allow it?`
-        : `Claude wants to delete its comment on "${entry.key}" in ${project}, language ${code}:\n\n${current.text}\n\nIt is the last comment of the thread. Allow it?`,
+        ? `Claude wants to change its comment in ${project}, language ${code}, on this string:\n\n${where(entry)}\n\nfrom:\n\n${current.text}\n\nto:\n\n${body}\n\nThe comment will show as edited. Allow it?`
+        : `Claude wants to delete its comment in ${project}, language ${code}, on this string:\n\n${where(entry)}\n\nThe comment:\n\n${current.text}\n\nIt is the last comment of the thread. Allow it?`,
     );
     if (answer !== "yes") {
       threads.forget(project, entry.keyId, code);

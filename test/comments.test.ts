@@ -144,7 +144,7 @@ describe("get_comments", () => {
 describe("add_comment", () => {
   it("refuses a key whose comments were not read", async () => {
     const s = await start();
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Hallo", yes)).rejects.toThrow(/have not been read/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Hallo", yes)).rejects.toThrow(/have not been read/);
     expect(commentRequests(s.requests).filter((r) => r.startsWith("POST"))).toHaveLength(0);
     expect(s.audit.read()).toHaveLength(0);
   });
@@ -153,12 +153,15 @@ describe("add_comment", () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
     const asked: string[] = [];
-    const r = (await s.writer.addComment("app", "de", "action.cancel", "  Bitte Abbrechen lassen.  ", async (m) => {
+    const r = (await s.writer.addComment("app", "de", "action.cancel", "Cancel", "  Bitte Abbrechen lassen.  ", async (m) => {
       asked.push(m);
       return "yes";
     })) as { status: string; comment_id: string; language_code: string; comments_now: Record<string, { id: string; text: string }[]> };
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("action.cancel");
+    expect(asked[0]).toContain("Key: action.cancel");
+    expect(asked[0]).toContain("English: Cancel");
+    expect(asked[0]).toContain("Translation: Abbrechen");
+    expect(asked[0]).toMatch(/File: \S+/);
     expect(asked[0]).toContain("Bitte Abbrechen lassen.");
     expect(r.status).toBe("added");
     expect(r.language_code).toBe("de");
@@ -180,10 +183,10 @@ describe("add_comment", () => {
     expect(lines[1]!.code).toBe("de");
     expect(s.audit.writesToday()).toBe(0);
     // The read-back after the post does not count as a read: a second comment needs get_comments again.
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Noch eins", yes)).rejects.toThrow(/have not been read/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Noch eins", yes)).rejects.toThrow(/have not been read/);
     expect(commentRequests(s.requests).filter((x) => x.startsWith("POST"))).toHaveLength(1);
     await s.service.getComments("app", ["action.cancel"]);
-    const r2 = (await s.writer.addComment("app", "de", "action.cancel", "Noch eins", yes)) as { status: string };
+    const r2 = (await s.writer.addComment("app", "de", "action.cancel", "Cancel", "Noch eins", yes)) as { status: string };
     expect(r2.status).toBe("added");
     expect(s.project.comments!.a1!.de).toHaveLength(4);
   });
@@ -192,7 +195,7 @@ describe("add_comment", () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
     s.project.comments!.a1!.en!.push(comment("_c_en2", "Dialog button."));
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Noch etwas", yes)).rejects.toSatisfy((e: unknown) => {
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Noch etwas", yes)).rejects.toSatisfy((e: unknown) => {
       const r = e as Rejection;
       const now = r.details.comments_now as Record<string, unknown[]>;
       return r.message.includes("changed since") && now.en!.length === 2;
@@ -204,16 +207,16 @@ describe("add_comment", () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
     s.project.comments!.a1!.de![0]!.text = "Abbrechen, siehe Glossar.";
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Noch etwas", yes)).rejects.toThrow(/changed since/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Noch etwas", yes)).rejects.toThrow(/changed since/);
   });
 
   it("refuses when the user declines, and needs a new read afterwards", async () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Nein?", no)).rejects.toThrow(/declined/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Nein?", no)).rejects.toThrow(/declined/);
     expect(commentRequests(s.requests).filter((r) => r.startsWith("POST"))).toHaveLength(0);
     expect(s.audit.read()).toHaveLength(0);
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Nein?", yes)).rejects.toThrow(/have not been read/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Nein?", yes)).rejects.toThrow(/have not been read/);
   });
 
   it("refuses a read that is older than 30 minutes", async () => {
@@ -221,7 +224,7 @@ describe("add_comment", () => {
     const s = await start(project(), config, () => new Date(t));
     await s.service.getComments("app", ["action.cancel"]);
     t += 31 * 60_000;
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Spät", yes)).rejects.toThrow(/have not been read/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Spät", yes)).rejects.toThrow(/have not been read/);
   });
 
   it("a read for reference in another language does not count", async () => {
@@ -229,20 +232,36 @@ describe("add_comment", () => {
     p.languages.push({ id: 3, code: "fr" });
     const s = await start(p);
     await s.service.getComments("app", ["action.cancel"], "fr");
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Hallo", yes)).rejects.toThrow(/have not been read/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Hallo", yes)).rejects.toThrow(/have not been read/);
   });
 
   it("refuses another language than the working one, a read-only project and an unknown key", async () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
-    await expect(s.writer.addComment("app", "en", "action.cancel", "Hallo", yes)).rejects.toThrow(/working language/);
-    await expect(s.writer.addComment("app", "de", "action.nope", "Hallo", yes)).rejects.toThrow(/not found/);
-    await expect(s.writer.addComment("app", "de", "action.cancel", "   ", yes)).rejects.toThrow(/empty/);
+    await expect(s.writer.addComment("app", "en", "action.cancel", "Cancel", "Hallo", yes)).rejects.toThrow(/working language/);
+    await expect(s.writer.addComment("app", "de", "action.nope", "Nope", "Hallo", yes)).rejects.toThrow(/not found/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "   ", yes)).rejects.toThrow(/empty/);
     expect(commentRequests(s.requests).filter((r) => r.startsWith("POST"))).toHaveLength(0);
 
     const ro = await start(project(), { ...config, readOnly: true });
     await ro.service.getComments("app", ["action.cancel"]);
-    await expect(ro.writer.addComment("app", "de", "action.cancel", "Hallo", yes)).rejects.toThrow(/read-only/);
+    await expect(ro.writer.addComment("app", "de", "action.cancel", "Cancel", "Hallo", yes)).rejects.toThrow(/read-only/);
+  });
+
+  it("wants the key by name and its English, so the approval prompt shows where the comment goes", async () => {
+    const s = await start();
+    await s.service.getComments("app", ["action.cancel"]);
+    await expect(s.writer.addComment("app", "de", "a1", "Cancel", "Hallo", yes)).rejects.toThrow(/by its name, "action.cancel"/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Save", "Hallo", yes)).rejects.toSatisfy((e: unknown) => {
+      expect((e as Error).message).toMatch(/does not match the English/);
+      expect((e as Rejection).details).toMatchObject({ key: "action.cancel", source: "Cancel" });
+      return true;
+    });
+    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel?", "_c_de2", undefined, yes)).rejects.toThrow(/does not match the English/);
+    expect(commentRequests(s.requests).filter((r) => !r.startsWith("GET"))).toHaveLength(0);
+    // Spacing does not matter; another path spelling of the name is still a name.
+    const r = (await s.writer.addComment("app", "de", "action|cancel", "  Cancel ", "Hallo", yes)) as { status: string };
+    expect(r.status).toBe("added");
   });
 
   it("reports a refusal by Localazy and records it", async () => {
@@ -250,7 +269,7 @@ describe("add_comment", () => {
     await s.service.getComments("app", ["action.cancel"]);
     // Take the write token away after the read: the fake answers the POST with 401.
     s.project.writeToken = "other";
-    await expect(s.writer.addComment("app", "de", "action.cancel", "Hallo", yes)).rejects.toThrow(/did not accept/);
+    await expect(s.writer.addComment("app", "de", "action.cancel", "Cancel", "Hallo", yes)).rejects.toThrow(/did not accept/);
     const lines = s.audit.read();
     expect(lines.map((l) => [l.phase, l.ok])).toEqual([
       ["intent", undefined],
@@ -263,7 +282,7 @@ describe("add_comment", () => {
   it("is listed in list_backups as a comment, not as a write", async () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
-    await s.writer.addComment("app", "de", "action.cancel", "Hallo", yes);
+    await s.writer.addComment("app", "de", "action.cancel", "Cancel", "Hallo", yes);
     const b = s.writer.backups("app", "de") as { sessions: { written: number; comments: number; failed: number }[]; daily_cap: string };
     expect(b.sessions).toEqual([expect.objectContaining({ written: 0, comments: 1, failed: 0 })]);
     expect(b.daily_cap).toMatch(/^0 of 5/);
@@ -352,7 +371,7 @@ describe("preview_translations", () => {
   it("the preview's read counts for add_comment", async () => {
     const s = await start();
     await s.writer.submit("app", "de", [item("action.cancel", "Cancel", "Abbrechen", "Verwerfen")], true);
-    const r = (await s.writer.addComment("app", "de", "action.cancel", "Aus der Vorschau.", yes)) as { status: string };
+    const r = (await s.writer.addComment("app", "de", "action.cancel", "Cancel", "Aus der Vorschau.", yes)) as { status: string };
     expect(r.status).toBe("added");
   });
 
@@ -382,7 +401,7 @@ describe("edit_comment and delete_comment", () => {
   /** A comment posted through the server, with the threads read again afterwards. */
   async function posted(s: Awaited<ReturnType<typeof start>>, text = "Vom Server.") {
     await s.service.getComments("app", ["action.cancel"]);
-    const r = (await s.writer.addComment("app", "de", "action.cancel", text, yes)) as { comment_id: string };
+    const r = (await s.writer.addComment("app", "de", "action.cancel", "Cancel", text, yes)) as { comment_id: string };
     await s.service.getComments("app", ["action.cancel"]);
     return r.comment_id;
   }
@@ -392,7 +411,7 @@ describe("edit_comment and delete_comment", () => {
     const s = await start();
     const id = await posted(s);
     const asked: string[] = [];
-    const r = (await s.writer.changeComment("edit", "app", "de", "action.cancel", id, " Vom Server, berichtigt. ", async (m) => {
+    const r = (await s.writer.changeComment("edit", "app", "de", "action.cancel", "Cancel", id, " Vom Server, berichtigt. ", async (m) => {
       asked.push(m);
       return "yes";
     })) as { status: string; previous_text: string; comments_now: Record<string, { id: string; text: string; edited?: true }[]> };
@@ -417,7 +436,7 @@ describe("edit_comment and delete_comment", () => {
   it("deletes its own last comment and keeps the text in the audit log", async () => {
     const s = await start();
     const id = await posted(s);
-    const r = (await s.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)) as { status: string; comments_now: Record<string, { id: string }[]> };
+    const r = (await s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)) as { status: string; comments_now: Record<string, { id: string }[]> };
     expect(r.status).toBe("deleted");
     expect(r.comments_now.de!.map((c) => c.id)).toEqual(["_c_de1", "_c_de2"]);
     expect(puts(s.requests)).toEqual([expect.stringMatching(/^DELETE .*\/comments\/de\/_c1$/)]);
@@ -425,7 +444,7 @@ describe("edit_comment and delete_comment", () => {
     expect(line).toMatchObject({ ok: true, previous: "Vom Server.", value: "", commentId: id });
     // Gone: a second deletion is refused before anything is sent.
     await s.service.getComments("app", ["action.cancel"]);
-    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)).rejects.toThrow(/not in the de thread/);
+    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)).rejects.toThrow(/not in the de thread/);
     expect(puts(s.requests)).toHaveLength(1);
     const b = s.writer.backups("app", "de") as { sessions: { comments: number; written: number }[] };
     expect(b.sessions[0]).toMatchObject({ comments: 2, written: 0 });
@@ -434,8 +453,8 @@ describe("edit_comment and delete_comment", () => {
   it("refuses a comment that was not posted through the server", async () => {
     const s = await start();
     await s.service.getComments("app", ["action.cancel"]);
-    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "_c_de2", undefined, yes)).rejects.toThrow(/not posted through this server/);
-    await expect(s.writer.changeComment("edit", "app", "de", "action.cancel", "_c_de2", "Anders", yes)).rejects.toThrow(/not posted through this server/);
+    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", "_c_de2", undefined, yes)).rejects.toThrow(/not posted through this server/);
+    await expect(s.writer.changeComment("edit", "app", "de", "action.cancel", "Cancel", "_c_de2", "Anders", yes)).rejects.toThrow(/not posted through this server/);
     expect(puts(s.requests)).toHaveLength(0);
     expect(s.audit.read()).toHaveLength(0);
   });
@@ -445,12 +464,12 @@ describe("edit_comment and delete_comment", () => {
     const id = await posted(s);
     s.project.comments!.a1!.de!.push(comment("_c_de9", "Antwort eines anderen.", { userId: "_u_other" }));
     await s.service.getComments("app", ["action.cancel"]);
-    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)).rejects.toSatisfy((e: unknown) => {
+    await expect(s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)).rejects.toSatisfy((e: unknown) => {
       const r = e as Rejection;
       const after = r.details.followed_by as { id: string; by_user_id: string }[];
       return /not the last comment/.test(r.message) && after.length === 1 && after[0]!.id === "_c_de9" && after[0]!.by_user_id === "_u_other";
     });
-    await expect(s.writer.changeComment("edit", "app", "de", "action.cancel", id, "Anders", yes)).rejects.toThrow(/not the last comment/);
+    await expect(s.writer.changeComment("edit", "app", "de", "action.cancel", "Cancel", id, "Anders", yes)).rejects.toThrow(/not the last comment/);
     expect(puts(s.requests)).toHaveLength(0);
   });
 
@@ -458,18 +477,18 @@ describe("edit_comment and delete_comment", () => {
     const s = await start();
     const id = await posted(s);
     const fresh = await start(s.project); // new server: no read in this session, but the audit log is shared
-    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)).rejects.toThrow(/have not been read/);
+    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)).rejects.toThrow(/have not been read/);
     await fresh.service.getComments("app", ["action.cancel"]);
     s.project.comments!.a1!.en!.push(comment("_c_en5", "Meanwhile."));
-    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)).rejects.toThrow(/changed since/);
+    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)).rejects.toThrow(/changed since/);
     await fresh.service.getComments("app", ["action.cancel"]);
-    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, no)).rejects.toThrow(/declined/);
-    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)).rejects.toThrow(/have not been read/);
+    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, no)).rejects.toThrow(/declined/);
+    await expect(fresh.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)).rejects.toThrow(/have not been read/);
     await fresh.service.getComments("app", ["action.save"]);
-    await expect(fresh.writer.changeComment("delete", "app", "de", "action.save", id, undefined, yes)).rejects.toThrow(/belongs to "action.cancel"/);
+    await expect(fresh.writer.changeComment("delete", "app", "de", "action.save", "Save", id, undefined, yes)).rejects.toThrow(/belongs to "action.cancel"/);
     await fresh.service.getComments("app", ["action.cancel"]);
-    await expect(fresh.writer.changeComment("edit", "app", "de", "action.cancel", id, "Vom Server.", yes)).rejects.toThrow(/equals the current text/);
-    await expect(fresh.writer.changeComment("edit", "app", "de", "action.cancel", id, "  ", yes)).rejects.toThrow(/empty/);
+    await expect(fresh.writer.changeComment("edit", "app", "de", "action.cancel", "Cancel", id, "Vom Server.", yes)).rejects.toThrow(/equals the current text/);
+    await expect(fresh.writer.changeComment("edit", "app", "de", "action.cancel", "Cancel", id, "  ", yes)).rejects.toThrow(/empty/);
     expect(puts(fresh.requests)).toHaveLength(0);
   });
 
@@ -480,7 +499,7 @@ describe("edit_comment and delete_comment", () => {
     // and the thread lookup is in the working language's thread, so the en copy is never touched.
     s.project.comments!.a1!.en!.push(comment(id, "Same id, other thread."));
     await s.service.getComments("app", ["action.cancel"]);
-    const r = (await s.writer.changeComment("delete", "app", "de", "action.cancel", id, undefined, yes)) as { comments_now: Record<string, { id: string }[]> };
+    const r = (await s.writer.changeComment("delete", "app", "de", "action.cancel", "Cancel", id, undefined, yes)) as { comments_now: Record<string, { id: string }[]> };
     expect(r.comments_now.en!.map((c) => c.id)).toContain(id);
     expect(r.comments_now.de!.map((c) => c.id)).not.toContain(id);
   });

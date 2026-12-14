@@ -460,6 +460,13 @@ function main(): void {
       (a) => run(() => writer.submit(a.project, a.lang, a.t, false), "submit_translations", a),
     );
 
+    // Key name and English are required so that an approval prompt showing only the arguments
+    // still tells the user which string the comment is for.
+    const commentKey = z.string().describe("The key's name as the code writes it, as get_comments returned it. Not the Localazy key id and not a link: the user reads it in the approval prompt");
+    const commentSource = z.string().min(1).describe("The string's English exactly as get_comments returned it (for a plural, one of its forms); checked against Localazy, so the user sees in the approval prompt which string this is");
+    const commentId = z.string().describe("The comment's id, as get_comments or add_comment returned it");
+    const whichFile = z.string().optional().describe("Only when the key exists in several files of the project");
+
     server.registerTool(
       "add_comment",
       {
@@ -467,22 +474,20 @@ function main(): void {
         description:
           "Post one comment on one string, in the thread of the working language, as the Comments tab of Localazy's editor shows it. " +
           "Refused unless get_comments was called for the string in this session (within 30 minutes) and the threads are unchanged since; show the user those comments first. " +
+          "Give the key by its name and repeat its English in source; a key id, a link or English that does not match is refused. " +
           "The user is asked before the comment is sent. It appears under the name of the token's owner; this server can edit or delete it only while it is the last comment of its thread. Only call it when the user asked for a comment and has seen its text.",
         inputSchema: {
           project: writeProject,
           lang: writeLang,
-          key: z.string().describe("The key as the code writes it, or the Localazy key id"),
+          key: commentKey,
+          source: commentSource,
           text: z.string().min(1).max(4000).describe("The comment, exactly as it will be posted"),
-          which_file: z.string().optional().describe("Only when the key exists in several files of the project"),
+          which_file: whichFile,
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },
-      (a) => run(() => writer.addComment(a.project, a.lang, a.key, a.text, confirmComment, a.which_file), "add_comment", a),
+      (a) => run(() => writer.addComment(a.project, a.lang, a.key, a.source, a.text, confirmComment, a.which_file), "add_comment", a),
     );
-
-    const commentKey = z.string().describe("The key as the code writes it, or the Localazy key id");
-    const commentId = z.string().describe("The comment's id, as get_comments or add_comment returned it");
-    const whichFile = z.string().optional().describe("Only when the key exists in several files of the project");
 
     server.registerTool(
       "edit_comment",
@@ -491,10 +496,10 @@ function main(): void {
         description:
           "Change the text of one comment that was posted through this server (add_comment, recorded in its audit log), and only while it is still the last comment of its thread; any other comment is refused and has to be changed in the Localazy editor. " +
           "Refused unless get_comments was called for the string in this session and the threads are unchanged since. The user is asked before the change is sent. The comment then shows as edited.",
-        inputSchema: { project: writeProject, lang: writeLang, key: commentKey, comment_id: commentId, text: z.string().min(1).max(4000).describe("The new text, exactly as it will read"), which_file: whichFile },
+        inputSchema: { project: writeProject, lang: writeLang, key: commentKey, source: commentSource, comment_id: commentId, text: z.string().min(1).max(4000).describe("The new text, exactly as it will read"), which_file: whichFile },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       },
-      (a) => run(() => writer.changeComment("edit", a.project, a.lang, a.key, a.comment_id, a.text, confirmEdit, a.which_file), "edit_comment", a),
+      (a) => run(() => writer.changeComment("edit", a.project, a.lang, a.key, a.source, a.comment_id, a.text, confirmEdit, a.which_file), "edit_comment", a),
     );
 
     server.registerTool(
@@ -504,10 +509,10 @@ function main(): void {
         description:
           "Remove one comment that was posted through this server (add_comment, recorded in its audit log), and only while it is still the last comment of its thread; any other comment is refused and has to be removed in the Localazy editor. " +
           "Refused unless get_comments was called for the string in this session and the threads are unchanged since. The user is asked before the deletion is sent. The text stays in the audit log.",
-        inputSchema: { project: writeProject, lang: writeLang, key: commentKey, comment_id: commentId, which_file: whichFile },
+        inputSchema: { project: writeProject, lang: writeLang, key: commentKey, source: commentSource, comment_id: commentId, which_file: whichFile },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       },
-      (a) => run(() => writer.changeComment("delete", a.project, a.lang, a.key, a.comment_id, undefined, confirmDelete, a.which_file), "delete_comment", a),
+      (a) => run(() => writer.changeComment("delete", a.project, a.lang, a.key, a.source, a.comment_id, undefined, confirmDelete, a.which_file), "delete_comment", a),
     );
 
     server.registerTool(
