@@ -1,6 +1,6 @@
 # Safeguards
 
-What keeps this server from doing harm to a Localazy project, in one place. Each item names the rule, where it is enforced, and what it does not cover. The [README](README.md) explains how to set the server up and how the tools work; this file is only about limits.
+What keeps this server from doing harm to a Localazy project, in one place. Each item names the rule, where it is enforced, and what it does not cover. The [README](../README.md) explains how to set the server up and how the tools work, [HOW-IT-WORKS.md](HOW-IT-WORKS.md) the mechanisms behind them, [BACKUPS.md](BACKUPS.md) how a write is undone; this file is about limits.
 
 The threat model is simple: a language model drives the tools, and it may be wrong, overeager, or steered by text it reads. Strings, comments and glossary entries in Localazy are written by many people, so the server treats everything it reads as data and tells the model to do the same. Every rule below holds in the server itself, not in the model's instructions, unless it says otherwise.
 
@@ -13,7 +13,7 @@ The threat model is simple: a language model drives the tools, and it may be wro
 
 ## Every write is small, checked and previewed
 
-The full sequence is in the README under *Writing*; the gates are:
+The gates, and then the full sequence:
 
 - **The working language only.** A write names the language explicitly, and it must equal the session's working language. The working language has no default, is set once per session, and a later change is put to the user: through the client's own question where the client can ask one (MCP elicitation), otherwise through the client's approval prompt for the `set_working_language` call. The model cannot confirm the change itself.
 - **Small batches.** At most `batchSize` strings per call (5 by default, 25 at most), so the approval prompt stays readable.
@@ -23,6 +23,24 @@ The full sequence is in the README under *Writing*; the gates are:
 - **The user approves the call.** The client's approval prompt for `submit_translations` shows the strings exactly as sent. The server cannot see which permission mode the client is in; keep Claude Desktop on Manual when a project is writable.
 - **Daily cap.** `maxWritesPerDay` (200 by default), counted from the audit log, so it holds across restarts and across the several server processes a client starts. Only the user can raise it, in the config.
 - **Rate limit.** Four requests per second and eighty per minute by default, below Localazy's own limits, shared by every project and token.
+
+### A write, step by step
+
+What `preview_translations` and `submit_translations` do, in order. If any step fails, the whole call is refused and nothing is written:
+
+1. The call's `lang` must be the working language; the project must be writable.
+2. Every key must resolve to exactly one string.
+3. The language is read fresh from Localazy (unless that happened in the last two minutes). Each item's `english` and `existing`, the texts Claude read, must equal what Localazy has. This stops a write from replacing a colleague's newer text.
+4. Every item is validated ([VALIDATION.md](VALIDATION.md)). Hard failures have no override. Warnings block until the item names them in `warnings_accepted` with a `warnings_reason`.
+5. `preview_translations` stops here and lists what would change, with each string's discussion comments and the ones not shown before flagged (two requests per string). It is read-only, so it can be set to "always allow" in Claude Desktop. `submit_translations` is refused unless the identical items were previewed before in the same server session, within 30 minutes.
+6. The daily cap (`maxWritesPerDay`, counted from the audit log across restarts) must not be exceeded.
+7. Before the first write to a project and language in a server session, and again after a day, the complete language is saved as a snapshot. No snapshot, no write.
+8. Each string is written in sequence: a line in the audit log, the request, a second line with the result. The first failure stops the batch.
+9. The language is read back, and each string is reported as written, approved, stored only as a suggestion, or not confirmed.
+
+An item whose `new` equals the approved translation is reported as unchanged and not written, except with `confirm_unchanged` for a string whose English changed (see *Source changed* in [HOW-IT-WORKS.md](HOW-IT-WORKS.md)). Submitting the exact text of a translation that waits for approval approves it; the approved version carries the name of the token's owner.
+
+Claude Desktop's approval prompt lists the fields of an item in alphabetical order and shows an empty field as a dash. The field names are therefore chosen to sort into reading order: `code_key`, `english`, `existing`, `new`, `note`, then the rare ones (`warnings_accepted`, `warnings_reason`, `which_file`). Fields without content are left out. The list itself is called `t`, so that `lang` and `project` sort before it and head the prompt, and each line starts with a short "T 1", "T 2". `batchSize` keeps the prompt short.
 
 ## Every write can be undone
 
@@ -40,6 +58,18 @@ The discussion comments of Localazy's editor come from an endpoint Localazy does
 - **Reading marks, writing asks.** `add_comment` posts one comment on one string, in the working language, and only after the string's threads were read with `get_comments` in this session and are unchanged since; the user is asked before it is sent. A declined comment has to be read again before a new attempt.
 - **The server changes only its own comments.** `edit_comment` and `delete_comment` accept only a comment id that the server's audit log records as a successful `add_comment` for that project and language, and only while that comment is still the last of its thread, so that no reply is left hanging. Anything else is refused and has to be done in the Localazy editor. These are the only `PUT` and `DELETE` requests the server can send; the API client has no other code path for them.
 - **The text stays.** An edit records the old and the new text, a deletion the text, in the audit log.
+
+### A comment, step by step
+
+`add_comment` posts one comment on one string, in the thread of the working language, through a `POST` to the same undocumented endpoint `get_comments` reads from. One string and one comment per call, `lang` must be the working language, and the project must be writable. In order:
+
+1. The string's threads in the source language and the working language must have been read with `get_comments` (or `resolve_link`, or shown by `preview_translations`) in this server session, within the last 30 minutes. A read for reference in another language does not count.
+2. Both threads are read again and must be unchanged since that read; a new or edited comment refuses the call and is returned, so you see it before deciding again.
+3. You are asked: through the client's own question where the client can show one (MCP elicitation), otherwise through the client's approval prompt for the call, which shows the project, language, key and text. A decline is recorded in the activity log and the string's comments have to be read again before a new attempt.
+4. A line in the audit log, the request, a second line with the result (`kind: "comment"`, the text as `value`, the comment's id). Comments do not count against the daily cap and are not undone by `restore_translations`; `list_backups` counts them separately.
+5. The thread is read back and the result says whether the comment is in it.
+
+`edit_comment` and `delete_comment` go through the same steps, with two more checks before the question: the comment's id must be in the audit log as a successful `add_comment` for that project and language and the same key, and the comment must be the last of its thread as read in step 2. The audit lines are `comment_edit` (old and new text) and `comment_delete` (the text). An edited comment shows as edited in Localazy. These are the only `PUT` and `DELETE` requests the server can send.
 
 ## Tokens and data stay private
 
