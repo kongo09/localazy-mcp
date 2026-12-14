@@ -11,7 +11,8 @@ Out of the box the server is **read-only**: it sends only GET requests and regis
 | `set_working_language` | Choose the language for the session. Required first; a later change needs your approval of the call in Claude Desktop |
 | `list_projects` | Configured projects, connection state, languages, files |
 | `get_status` | Translated / untranslated / waiting for approval per project, next to Localazy's own counts, and a summary of the glossary |
-| `get_strings` | Look up strings by the key used in code |
+| `get_strings` | Look up strings by the key used in code, by Localazy key id, or by a link into Localazy's editor |
+| `resolve_link` | What a link into Localazy's web app points to: project, language, string and its comments, new ones flagged |
 | `get_tm_suggestions` | How the same or similar English was translated before, from Localazy's translation memory (up to 10 strings, one request each) |
 | `get_comments` | The discussion comments of up to 10 strings from the Comments tab of Localazy's editor, in the source language and the working language (two requests per string); comments not shown before are flagged |
 | `check_comments` | Sweep a work queue, a file or named strings (at most 40 per call) for comments the server has not shown before |
@@ -29,7 +30,7 @@ Out of the box the server is **read-only**: it sends only GET requests and regis
 | `list_backups` | Snapshots and write sessions available for a restore, and the folders with restore files for a manual upload. Only present when a project is writable |
 | `check_restore` | Compare what Localazy holds now with a set of restore files or a snapshot, key by key, and list every string that differs. For use after a restore, in particular a manual upload. Read-only. Only present when a project is writable |
 
-Every tool that takes `project` accepts a name or `"all"`.
+Every tool that takes `project` accepts a name or `"all"`. Every tool that takes a key also accepts a link into Localazy's editor (`https://localazy.com/p/<project>/phrases/<language id>/edit/<key id>`, as the editor, a notification or a webhook gives it); `resolve_link` says what such a link points to, finds the configured project by its Localazy slug or id, maps the language id to its code, and shows the string in the link's language when that is a target language, without changing the working language.
 
 ## Setup
 

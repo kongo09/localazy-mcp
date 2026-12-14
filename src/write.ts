@@ -8,6 +8,7 @@ import type { Glossary } from "./glossary.js";
 import { normalise } from "./consistency.js";
 import { toLocalazyWrite, valuesEqual } from "./keys.js";
 import type { Confirm, WorkingLanguage } from "./language.js";
+import { keyOrLink } from "./links.js";
 import type { LocalazyClient } from "./localazy.js";
 import type { RestoreFiles } from "./restorefiles.js";
 import type { Snapshots } from "./snapshot.js";
@@ -82,7 +83,8 @@ function matchesFile(e: Entry, file: string | undefined): boolean {
 }
 
 function matchesKey(e: Entry, key: string): boolean {
-  return e.key === key || e.keyId === key || [".", "|", "_", "/"].some((j) => e.path.join(j) === key);
+  const k = keyOrLink(key);
+  return e.key === k || e.keyId === k || [".", "|", "_", "/"].some((j) => e.path.join(j) === k);
 }
 
 /**
