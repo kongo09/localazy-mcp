@@ -56,6 +56,8 @@ export interface Paths {
   restoreDir: string;
   /** Translations the user confirmed after their English changed, where Localazy kept the old version. */
   confirmedDir: string;
+  /** Which discussion comments the server has shown, one file per project, so new ones can be flagged. */
+  commentsDir: string;
   /** One audit file per day, `<YYYY-MM-DD>.jsonl`. Never pruned. */
   auditDir: string;
   /** The server's own activity log: start, client, tool calls by name. No string content, no tokens. */
@@ -91,6 +93,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env, platform: Nod
     snapshotDir: join(dataBase, "snapshots"),
     restoreDir: join(dataBase, "restore-files"),
     confirmedDir: join(dataBase, "confirmed"),
+    commentsDir: join(dataBase, "comments"),
     auditDir: join(dataBase, "audit"),
     logFile: join(dataBase, "server.log"),
   };

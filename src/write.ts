@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import type { Audit, AuditLine, WriteKind } from "./audit.js";
+import { isCommentKind, type Audit, type AuditLine, type WriteKind } from "./audit.js";
 import type { Cache } from "./cache.js";
+import { CommentThreads, threadsView, type Threads } from "./comments.js";
 import type { Config, TokenStore } from "./config.js";
 import type { Confirmations } from "./confirmed.js";
 import type { Glossary } from "./glossary.js";
 import { normalise } from "./consistency.js";
 import { toLocalazyWrite, valuesEqual } from "./keys.js";
-import type { WorkingLanguage } from "./language.js";
+import type { Confirm, WorkingLanguage } from "./language.js";
 import type { LocalazyClient } from "./localazy.js";
 import type { RestoreFiles } from "./restorefiles.js";
 import type { Snapshots } from "./snapshot.js";
@@ -97,6 +98,8 @@ export class Writer {
   restoreFiles?: RestoreFiles;
   /** Set when the server is wired up: records confirmations that Localazy keeps no trace of. */
   confirmations?: Confirmations;
+  /** Set when the server is wired up: the discussion comments of keys, needed for add_comment. */
+  comments?: CommentThreads;
 
   constructor(
     private readonly config: Config,
@@ -196,6 +199,36 @@ export class Writer {
       reason: p.reason,
       notes: p.notes.length ? p.notes : undefined,
     };
+  }
+
+  /**
+   * The preview items with each string's discussion comments, new ones flagged, which count as
+   * shown from then on. Two requests per string; a thread that cannot be read is noted, not fatal.
+   */
+  private async withComments(project: string, lang: string, plan: Planned[]): Promise<{ items: Record<string, unknown>[]; commentsNew: number; problems: string[] }> {
+    const threads = this.comments;
+    const problems: string[] = [];
+    let commentsNew = 0;
+    const items = await Promise.all(
+      plan.map(async (p) => {
+        const item = this.preview(p);
+        if (!threads) return item;
+        try {
+          const t = await threads.fetch(project, p.entry, lang);
+          const news = threads.news(project, p.entry.keyId, t);
+          if (news.total) {
+            item.comments = threadsView(t, threads.seen(project, p.entry.keyId, t));
+            if (news.unseenTotal) item.comments_new = news.unseenTotal;
+            commentsNew += news.unseenTotal;
+          }
+          threads.markSeen(project, p.entry.keyId, t);
+        } catch (err) {
+          problems.push(`The comments of ${p.entry.key} could not be read: ${(err as Error).message}`);
+        }
+        return item;
+      }),
+    );
+    return { items, commentsNew, problems };
   }
 
   async submit(project: string, lang: string, items: SubmitItem[], dryRun: boolean): Promise<unknown> {
@@ -323,6 +356,7 @@ export class Writer {
     const capNote = `${today} of ${this.config.maxWritesPerDay} writes used today`;
     if (dryRun) {
       this.rememberDryRun(print);
+      const { items, commentsNew, problems } = await this.withComments(project, lang, plan);
       return {
         working_language: lang,
         dry_run: true,
@@ -331,8 +365,12 @@ export class Writer {
         language_code: code,
         would_write: toWrite.length,
         daily_cap: capNote,
-        items: plan.map((p) => this.preview(p)),
-        next: "Show the user these changes. After they agree, call submit_translations with the same project, lang and strings.",
+        comments_new: commentsNew || undefined,
+        items,
+        problems: problems.length ? problems : undefined,
+        next:
+          (commentsNew ? "Some strings carry comments this server has not shown before (new_since_last_look): show them to the user, they may change the wording. " : "") +
+          "Show the user these changes. After they agree, call submit_translations with the same project, lang and strings.",
       };
     }
     this.requireDryRun(print, "Call preview_translations with the same project, lang and strings first, show the user what it lists, then call submit_translations again unchanged.");
@@ -440,6 +478,251 @@ export class Writer {
     this.requireDryRun(print, "Run it with dry_run: true first, show the user what it would change, then repeat it unchanged with dry_run: false.");
     this.dryRuns.delete(print);
     return { ...((await this.execute("restore", project, lang, code, plan, entries)) as object), ...report };
+  }
+
+  /**
+   * The common ground of the comment tools: the project must be writable and the language the
+   * working one, the key must resolve to one string, and its threads must have been read with
+   * get_comments in this session and be unchanged since. Returns the current threads.
+   */
+  private async openComment(project: string, lang: string, key: string, file: string | undefined, tool: string): Promise<{ entry: Entry; code: string; now: Threads }> {
+    const threads = this.comments;
+    if (!threads) throw new Rejection("Comments are not available in this build. Nothing was written.");
+    const { entries, code } = await this.open(project, lang);
+    const hits = entries.filter((e) => matchesKey(e, key) && matchesFile(e, file));
+    if (hits.length === 0) throw new Rejection(`"${key}" was not found in "${project}". Nothing was written.`);
+    if (hits.length > 1) throw new Rejection(`"${key}" is in several files of "${project}"; give which_file. Nothing was written.`, { files: hits.map((e) => e.file) });
+    const entry = hits[0]!;
+    const read = threads.lastRead(project, entry.keyId, code);
+    if (read === undefined) {
+      throw new Rejection(
+        `The comments of "${entry.key}" have not been read in this session (or not in the last 30 minutes). ` +
+          `Call get_comments for this key first, show the user the existing comments in both languages, then call ${tool} again. Nothing was written.`,
+      );
+    }
+    const now = await threads.fetch(project, entry, lang, false);
+    if (CommentThreads.print(now) !== read) {
+      throw new Rejection(
+        `The comments of "${entry.key}" changed since they were read. Show the user the current comments, decide again, and resend. Nothing was written.`,
+        { comments_now: threadsView(now) },
+      );
+    }
+    return { entry, code, now };
+  }
+
+  /** The audit line of the server's own successful post of this comment, if there is one. */
+  private ownComment(project: string, lang: string, commentId: string): AuditLine | undefined {
+    return this.audit.read().find((l) => l.kind === "comment" && l.phase === "result" && l.ok === true && l.commentId === commentId && l.project === project && l.lang === lang);
+  }
+
+  /** Read the threads back after a change. The result counts as shown: the user made the change. */
+  private async readBack(project: string, entry: Entry, lang: string, problems: string[]): Promise<{ threads?: Threads; view: Record<string, unknown> | string }> {
+    const threads = this.comments!;
+    try {
+      const t = await threads.fetch(project, entry, lang, false);
+      try {
+        threads.markSeen(project, entry.keyId, t);
+      } catch (err) {
+        problems.push(`The record of shown comments could not be written: ${(err as Error).message}`);
+      }
+      return { threads: t, view: threadsView(t) };
+    } catch (err) {
+      return { view: `not read back: ${(err as Error).message}` };
+    }
+  }
+
+  /**
+   * Add one comment to one key's thread in the working language. The key's threads must have
+   * been read with get_comments in this session and be unchanged; the user is asked through
+   * `confirm` before anything is sent.
+   */
+  async addComment(project: string, lang: string, key: string, text: string, confirm: Confirm, file?: string): Promise<unknown> {
+    const body = text.trim();
+    if (!body) throw new Rejection("The comment is empty. Nothing was written.");
+    const { entry, code } = await this.openComment(project, lang, key, file, "add_comment");
+    const threads = this.comments!;
+
+    const answer = await confirm(
+      `Claude wants to add a comment to "${entry.key}" in ${project}, language ${code}:\n\n${body}\n\n` +
+        "It is posted in Localazy under the name of the token's owner. This server can edit or delete it only while it is the last comment of its thread. Allow it?",
+    );
+    if (answer !== "yes") {
+      threads.forget(project, entry.keyId, code);
+      throw new Rejection(`The user declined the comment on "${entry.key}" (or did not answer in time). Nothing was written. Do not retry unless the user asks again.`);
+    }
+
+    const token = this.tokens.get(project, "write")!;
+    const projectId = this.cache.localazyId(project);
+    const line = {
+      session: this.session,
+      kind: "comment" as const,
+      project,
+      lang,
+      code,
+      file: entry.file,
+      keyId: entry.keyId,
+      key: entry.key,
+      previous: null,
+      previousVid: entry.current?.vid ?? null,
+      previousState: entry.state,
+      value: body,
+    };
+    try {
+      this.audit.append({ ...line, phase: "intent" });
+    } catch (err) {
+      throw new Rejection(`The audit log could not be written (${(err as Error).message}). Nothing was written.`);
+    }
+    let commentId: string | undefined;
+    let message: string | undefined;
+    try {
+      commentId = await this.client.addComment(token, projectId, entry.keyId, code, body);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const problems: string[] = [];
+    try {
+      this.audit.append({ ...line, phase: "result", ok: commentId !== undefined, commentId, message });
+    } catch (err) {
+      problems.push(`The result could not be recorded in the audit log: ${(err as Error).message}`);
+    }
+    const backup = this.audit.backup();
+    if (backup) problems.push(backup);
+    threads.forget(project, entry.keyId, code);
+    if (commentId === undefined) {
+      throw new Rejection(`Localazy did not accept the comment: ${message}`, { problems: problems.length ? problems : undefined });
+    }
+
+    const after = await this.readBack(project, entry, lang, problems);
+    let status = "added";
+    if (after.threads && !after.threads.byCode[code]?.some((c) => c.id === commentId)) {
+      status = "sent_but_not_confirmed";
+      problems.push("Localazy returned a comment id, but reading the thread back does not show the comment.");
+    }
+    return {
+      working_language: lang,
+      project,
+      language_code: code,
+      key: entry.key,
+      file: entry.file,
+      status,
+      comment_id: commentId,
+      comments_now: after.view,
+      problems: problems.length ? problems : undefined,
+    };
+  }
+
+  /**
+   * Edit or delete one comment. Only a comment this server posted (a successful `comment` line
+   * in its audit log), and only while it is the last comment of its thread, so that nobody's
+   * reply is left hanging. Same read and confirmation gates as add_comment.
+   */
+  async changeComment(kind: "edit" | "delete", project: string, lang: string, key: string, commentId: string, text: string | undefined, confirm: Confirm, file?: string): Promise<unknown> {
+    const tool = kind === "edit" ? "edit_comment" : "delete_comment";
+    const body = (text ?? "").trim();
+    if (kind === "edit" && !body) throw new Rejection("The new text is empty. Nothing was changed.");
+    const { entry, code, now } = await this.openComment(project, lang, key, file, tool);
+    const threads = this.comments!;
+
+    const own = this.ownComment(project, lang, commentId);
+    if (!own) {
+      throw new Rejection(
+        `Comment ${commentId} was not posted through this server (it is not in the server's audit log as a successful add_comment for ${project} / ${lang}), so it cannot be ${kind === "edit" ? "edited" : "deleted"} here. ` +
+          "Comments by other people, and comments posted elsewhere, are changed in the Localazy editor. Nothing was changed.",
+      );
+    }
+    if (own.keyId !== entry.keyId) {
+      throw new Rejection(`Comment ${commentId} belongs to "${own.key}", not to "${entry.key}". Nothing was changed.`);
+    }
+    const thread = now.byCode[code] ?? [];
+    const index = thread.findIndex((c) => c.id === commentId);
+    if (index < 0) throw new Rejection(`Comment ${commentId} is not in the ${code} thread of "${entry.key}" any more (deleted in Localazy?). Nothing was changed.`);
+    const current = thread[index]!;
+    if (index !== thread.length - 1) {
+      throw new Rejection(
+        `Comment ${commentId} is not the last comment of the thread: ${thread.length - 1 - index} comment(s) follow it, and changing it would confuse their readers. ` +
+          "Leave it as it is, or add a new comment. Nothing was changed.",
+        { comment: current.text, followed_by: thread.slice(index + 1).map((c) => ({ id: c.id, by_user_id: c.userId, text: c.text })) },
+      );
+    }
+    if (kind === "edit" && body === current.text) throw new Rejection("The new text equals the current text. Nothing was changed.");
+
+    const answer = await confirm(
+      kind === "edit"
+        ? `Claude wants to change its comment on "${entry.key}" in ${project}, language ${code}, from:\n\n${current.text}\n\nto:\n\n${body}\n\nThe comment will show as edited. Allow it?`
+        : `Claude wants to delete its comment on "${entry.key}" in ${project}, language ${code}:\n\n${current.text}\n\nIt is the last comment of the thread. Allow it?`,
+    );
+    if (answer !== "yes") {
+      threads.forget(project, entry.keyId, code);
+      throw new Rejection(`The user declined the ${kind === "edit" ? "edit" : "deletion"} (or did not answer in time). Nothing was changed. Do not retry unless the user asks again.`);
+    }
+
+    const token = this.tokens.get(project, "write")!;
+    const projectId = this.cache.localazyId(project);
+    const line = {
+      session: this.session,
+      kind: (kind === "edit" ? "comment_edit" : "comment_delete") as WriteKind,
+      project,
+      lang,
+      code,
+      file: entry.file,
+      keyId: entry.keyId,
+      key: entry.key,
+      previous: current.text,
+      previousVid: entry.current?.vid ?? null,
+      previousState: entry.state,
+      value: kind === "edit" ? body : "",
+      commentId,
+    };
+    try {
+      this.audit.append({ ...line, phase: "intent" });
+    } catch (err) {
+      throw new Rejection(`The audit log could not be written (${(err as Error).message}). Nothing was changed.`);
+    }
+    let ok = false;
+    let message: string | undefined;
+    try {
+      if (kind === "edit") await this.client.editComment(token, projectId, entry.keyId, code, commentId, body);
+      else await this.client.deleteComment(token, projectId, entry.keyId, code, commentId);
+      ok = true;
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const problems: string[] = [];
+    try {
+      this.audit.append({ ...line, phase: "result", ok, message });
+    } catch (err) {
+      problems.push(`The result could not be recorded in the audit log: ${(err as Error).message}`);
+    }
+    const backup = this.audit.backup();
+    if (backup) problems.push(backup);
+    threads.forget(project, entry.keyId, code);
+    if (!ok) throw new Rejection(`Localazy did not accept the ${kind === "edit" ? "edit" : "deletion"}: ${message}`, { problems: problems.length ? problems : undefined });
+
+    const after = await this.readBack(project, entry, lang, problems);
+    let status = kind === "edit" ? "edited" : "deleted";
+    if (after.threads) {
+      const c = after.threads.byCode[code]?.find((x) => x.id === commentId);
+      if (kind === "edit" && (!c || c.text !== body)) {
+        status = "sent_but_not_confirmed";
+        problems.push("Localazy confirmed the edit, but reading the thread back shows another text.");
+      }
+      if (kind === "delete" && c) {
+        status = "sent_but_not_confirmed";
+        problems.push("Localazy confirmed the deletion, but reading the thread back still shows the comment.");
+      }
+    }
+    return {
+      working_language: lang,
+      project,
+      language_code: code,
+      key: entry.key,
+      file: entry.file,
+      status,
+      comment_id: commentId,
+      previous_text: current.text,
+      comments_now: after.view,
+      problems: problems.length ? problems : undefined,
+    };
   }
 
   private async execute(kind: WriteKind, project: string, lang: string, code: string, plan: Planned[], entries: Entry[]): Promise<unknown> {
@@ -634,7 +917,7 @@ export class Writer {
     const since = Date.parse(takenAt);
     const ownWrites = new Map<string, AuditLine>();
     for (const l of this.audit.read()) {
-      if (l.phase === "result" && l.ok && l.project === project && l.lang === lang && Date.parse(l.ts) >= since) ownWrites.set(l.keyId, l);
+      if (l.phase === "result" && l.ok && !isCommentKind(l.kind) && l.project === project && l.lang === lang && Date.parse(l.ts) >= since) ownWrites.set(l.keyId, l);
     }
 
     const differences: Record<string, unknown>[] = [];
@@ -693,17 +976,18 @@ export class Writer {
   /** What there is to restore from: snapshots and the sessions in the audit log. */
   backups(project: string, lang: string): unknown {
     this.cache.projectConfig(project);
-    const sessions = new Map<string, { session: string; first: string; last: string; written: number; restored: number; failed: number }>();
+    const sessions = new Map<string, { session: string; first: string; last: string; written: number; restored: number; comments: number; failed: number }>();
     for (const l of this.audit.read()) {
       if (l.phase !== "result" || l.project !== project || l.lang !== lang) continue;
       let s = sessions.get(l.session);
       if (!s) {
-        s = { session: l.session, first: l.ts, last: l.ts, written: 0, restored: 0, failed: 0 };
+        s = { session: l.session, first: l.ts, last: l.ts, written: 0, restored: 0, comments: 0, failed: 0 };
         sessions.set(l.session, s);
       }
       s.last = l.ts;
       if (!l.ok) s.failed++;
       else if (l.kind === "restore") s.restored++;
+      else if (isCommentKind(l.kind)) s.comments++;
       else s.written++;
     }
     return {

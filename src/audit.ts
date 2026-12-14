@@ -2,7 +2,15 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readF
 import { join } from "node:path";
 import type { KeyState, Value } from "./types.js";
 
-export type WriteKind = "submit" | "restore";
+/**
+ * `comment` lines record a comment added to a key's thread: `value` is the text, `commentId` the id.
+ * `comment_edit`: `previous` the old text, `value` the new. `comment_delete`: `previous` the text, `value` empty.
+ */
+export type WriteKind = "submit" | "restore" | "comment" | "comment_edit" | "comment_delete";
+
+export function isCommentKind(kind: WriteKind): boolean {
+  return kind.startsWith("comment");
+}
 
 /** One line of the audit log. An `intent` line is written before the request, a `result` line after it. */
 export interface AuditLine {
@@ -23,6 +31,7 @@ export interface AuditLine {
   previousState: KeyState;
   value: Value;
   versionId?: string;
+  commentId?: string;
   ok?: boolean;
   message?: string;
   acceptedWarnings?: string[];
@@ -80,7 +89,7 @@ export class Audit {
       .flatMap((f) => this.readFile(f));
   }
 
-  /** Successful writes of new translations today (local date). Restores are not counted. */
+  /** Successful writes of new translations today (local date). Restores and comments are not counted. */
   writesToday(): number {
     return this.readFile(this.dayName(this.now())).filter((l) => l.phase === "result" && l.ok === true && l.kind === "submit").length;
   }

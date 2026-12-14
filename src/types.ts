@@ -26,6 +26,15 @@ export interface RawKey {
   comment?: string;
 }
 
+/** One discussion comment of a key in one language, from Localazy's editor (undocumented endpoint). */
+export interface Comment {
+  id: string;
+  userId: string;
+  text: string;
+  edited: boolean;
+  updatedAt: string;
+}
+
 export interface FileInfo {
   id: string;
   name: string;

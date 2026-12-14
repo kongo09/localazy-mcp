@@ -1,5 +1,5 @@
 import { redact } from "./config.js";
-import type { FileInfo, ProjectInfo, RawKey } from "./types.js";
+import type { Comment, FileInfo, ProjectInfo, RawKey } from "./types.js";
 
 const BASE_URL = "https://api.localazy.com";
 
@@ -80,6 +80,9 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
   text(): Promise<string>;
 }>;
 
+/** The only methods the client sends. DELETE and PUT exist for the server's own comments alone. */
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
 export interface ClientOptions {
   limiter: RateLimiter;
   fetch?: FetchLike;
@@ -108,7 +111,7 @@ export interface WriteResult {
   message?: string;
 }
 
-/** The Localazy API: read endpoints (GET) and the one POST that writes a translation. */
+/** The Localazy API: read endpoints (GET), the POSTs that write a translation or a comment, and the edit and delete of a comment. */
 export class LocalazyClient {
   private readonly fetchImpl: FetchLike;
   private readonly clock: Clock;
@@ -126,7 +129,7 @@ export class LocalazyClient {
     return this.request("GET", token, path);
   }
 
-  private async request(method: "GET" | "POST", token: string, path: string, body?: string): Promise<unknown> {
+  private async request(method: Method, token: string, path: string, body?: string): Promise<unknown> {
     const text = await this.requestText(method, token, path, body);
     try {
       return parseLossless(text);
@@ -135,7 +138,7 @@ export class LocalazyClient {
     }
   }
 
-  private async requestText(method: "GET" | "POST", token: string, path: string, body?: string): Promise<string> {
+  private async requestText(method: Method, token: string, path: string, body?: string): Promise<string> {
     const maxAttempts = 4;
     const requestBody = body;
     for (let attempt = 1; ; attempt++) {
@@ -260,5 +263,47 @@ export class LocalazyClient {
 
   async getGlossary(token: string, projectId: string): Promise<unknown> {
     return this.get(token, `/projects/${encodeURIComponent(projectId)}/glossary`);
+  }
+
+  private commentsPath(projectId: string, keyId: string, lang: string): string {
+    return `/projects/${encodeURIComponent(projectId)}/keys/${encodeURIComponent(keyId)}/comments/${encodeURIComponent(lang)}`;
+  }
+
+  /**
+   * The discussion comments of one key in one language, as Localazy's editor shows them under
+   * the key's Comments tab, oldest first. The endpoint is not in Localazy's API reference; it was
+   * found by trying and may change without notice. One request per key and language.
+   *
+   * Localazy returns the thread newest first (seen in the sandbox: a new comment comes first, and
+   * an edit does not move a comment). The list is reversed here so that the last element is the
+   * newest, which is what "the last comment of the thread" means everywhere in this server.
+   */
+  async listComments(token: string, projectId: string, keyId: string, lang: string): Promise<Comment[]> {
+    const res = (await this.get(token, this.commentsPath(projectId, keyId, lang))) as { comments?: Comment[] };
+    return Array.isArray(res?.comments) ? [...res.comments].reverse() : [];
+  }
+
+  /** Add one comment to a key's thread in one language. Returns the new comment's id. Same undocumented endpoint as listComments. */
+  async addComment(token: string, projectId: string, keyId: string, lang: string, text: string): Promise<string> {
+    const res = (await this.request("POST", token, this.commentsPath(projectId, keyId, lang), JSON.stringify({ text }))) as { result?: unknown };
+    if (typeof res?.result !== "string" || !res.result) {
+      throw new LocalazyError(`Localazy did not return a comment id (answer: ${JSON.stringify(res).slice(0, 200)})`, 200);
+    }
+    return res.result;
+  }
+
+  private async expectTrue(method: Method, token: string, path: string, body?: string, what = "request"): Promise<void> {
+    const res = (await this.request(method, token, path, body)) as { result?: unknown };
+    if (res?.result !== true) throw new LocalazyError(`Localazy did not confirm the ${what} (answer: ${JSON.stringify(res).slice(0, 200)})`, 200);
+  }
+
+  /** Change the text of one comment. The server only calls this for a comment it posted itself. */
+  editComment(token: string, projectId: string, keyId: string, lang: string, commentId: string, text: string): Promise<void> {
+    return this.expectTrue("PUT", token, `${this.commentsPath(projectId, keyId, lang)}/${encodeURIComponent(commentId)}`, JSON.stringify({ text }), "edit");
+  }
+
+  /** Remove one comment. The server only calls this for a comment it posted itself. */
+  deleteComment(token: string, projectId: string, keyId: string, lang: string, commentId: string): Promise<void> {
+    return this.expectTrue("DELETE", token, `${this.commentsPath(projectId, keyId, lang)}/${encodeURIComponent(commentId)}`, undefined, "deletion");
   }
 }
