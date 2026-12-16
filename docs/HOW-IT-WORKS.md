@@ -8,7 +8,7 @@ Reads are answered from a local cache in `%LOCALAPPDATA%\localazy-mcp\cache`, re
 
 ## Working language
 
-One per server process, no default, not kept across restarts. The first call sets it freely. A later change is confirmed by you: through the client's own question where the client can show one (MCP elicitation), otherwise through Claude Desktop's approval prompt for the `set_working_language` call. Desktop asks before every such call and offers no "always allow" for it, but only while its permission mode is Manual; in Auto it asks for nothing, and the change is then only recorded in the activity log. Claude Desktop starts two server processes, one for ordinary chats and one for agent mode, and each holds its own working language.
+One per server process, no default, not kept across restarts. The first call sets it freely. A later change is confirmed by you: through the client's own question where the client can show one (MCP elicitation), otherwise through Claude Desktop's approval prompt for the `set_working_language` call. If the client can ask but the question fails, the change is refused. Desktop asks before every such call and offers no "always allow" for it, but only while its permission mode is Manual; in Auto it asks for nothing, and the change is then only recorded in the activity log. Claude Desktop starts two server processes, one for ordinary chats and one for agent mode, and each holds its own working language.
 
 A working language matches a project's identical code, or its only regional variant (`de` finds `de_DE` in a project whose only German is `de_DE`). Where a project has several variants and none matches exactly, the config pins one.
 
